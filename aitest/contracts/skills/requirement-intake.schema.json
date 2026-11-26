@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/skills/requirement-intake.schema.json",
+  "title": "requirement-intake skill schemas",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "docUrl": { "$ref": "../shared/common.schema.json#/$defs/nullableHttpUrl" },
+        "rawText": { "$ref": "../shared/common.schema.json#/$defs/nullableNonEmptyString" },
+        "sourceType": { "$ref": "../shared/common.schema.json#/$defs/sourceType" }
+      },
+      "required": ["sourceType"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "sourceType": { "const": "raw" } },
+            "required": ["sourceType"]
+          },
+          "then": {
+            "required": ["rawText"],
+            "properties": {
+              "rawText": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "sourceType": { "enum": ["yuque", "feishu"] } },
+            "required": ["sourceType"]
+          },
+          "then": {
+            "required": ["docUrl"],
+            "properties": {
+              "docUrl": { "$ref": "../shared/common.schema.json#/$defs/httpUrl" }
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "output": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "nextAction": {
+              "oneOf": [
+                { "const": "iteration_planner" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "requirementDraft": {
+                  "$ref": "../shared/common.schema.json#/$defs/requirementDraft"
+                },
+                "frontendApps": {
+                  "type": "array",
+                  "items": { "$ref": "../shared/common.schema.json#/$defs/appKey" },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "apiDependencies": {
+                  "type": "array",
+                  "items": { "$ref": "../shared/common.schema.json#/$defs/apiDependency" },
+                  "uniqueItems": true
+                },
+                "risks": {
+                  "type": "array",
+                  "items": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" },
+                  "uniqueItems": true
+                }
+              },
+              "required": ["requirementDraft", "frontendApps", "apiDependencies", "risks"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

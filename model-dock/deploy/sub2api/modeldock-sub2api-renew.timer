@@ -1,0 +1,10 @@
+[Unit]
+Description=每十二小时检查短期 IP 证书
+
+[Timer]
+OnCalendar=*-*-* 00,12:00:00 Asia/Shanghai
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

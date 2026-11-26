@@ -1,0 +1,8 @@
+[Unit]
+Description=ModelDock Sub2API 本机逻辑备份
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -n /run/modeldock-sub2api-backup.lock /opt/modeldock-sub2api/backup.sh

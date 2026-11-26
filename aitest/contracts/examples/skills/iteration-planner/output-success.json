@@ -1,0 +1,32 @@
+{
+  "status": "success",
+  "riskLevel": "medium",
+  "humanConfirmationRequired": true,
+  "nextAction": "platform_sync",
+  "data": {
+    "iterationPlans": [
+      {
+        "appKey": "web-h5",
+        "tasks": [
+          "活动会场页面改版",
+          "活动状态卡片接入",
+          "接口字段兼容处理"
+        ],
+        "suggestedBaseBranch": "master"
+      },
+      {
+        "appKey": "admin-console",
+        "tasks": [
+          "活动配置表单调整",
+          "状态字段展示补充"
+        ],
+        "suggestedBaseBranch": "master"
+      }
+    ]
+  },
+  "audit": {
+    "summary": "已将需求拆分为 2 个前端迭代",
+    "artifacts": []
+  },
+  "errors": []
+}

@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/skills/frontend-implementer.schema.json",
+  "title": "frontend-implementer skill schemas",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "workspace": { "$ref": "../shared/common.schema.json#/$defs/absolutePath" },
+        "appKey": { "$ref": "../shared/common.schema.json#/$defs/appKey" },
+        "requirementDraft": {
+          "oneOf": [
+            { "$ref": "../shared/common.schema.json#/$defs/requirementDraft" },
+            { "type": "null" }
+          ]
+        },
+        "taskScope": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "contractStatus": {
+          "oneOf": [
+            { "$ref": "../shared/common.schema.json#/$defs/contractStatus" },
+            { "type": "null" }
+          ]
+        },
+        "fixMode": { "type": "boolean", "default": false },
+        "latestErrors": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["workspace", "appKey", "fixMode"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "fixMode": { "const": true } },
+            "required": ["fixMode"]
+          },
+          "then": { "required": ["latestErrors"] }
+        },
+        {
+          "if": {
+            "properties": { "fixMode": { "const": false } },
+            "required": ["fixMode"]
+          },
+          "then": { "required": ["taskScope"] }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "output": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "nextAction": {
+              "oneOf": [
+                { "const": "quality_gate" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "changedFiles": {
+                  "type": "array",
+                  "items": { "$ref": "../shared/common.schema.json#/$defs/relativeFilePath" },
+                  "minItems": 1,
+                  "uniqueItems": true
+                },
+                "implementationNotes": {
+                  "type": "array",
+                  "items": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" },
+                  "uniqueItems": true
+                }
+              },
+              "required": ["changedFiles", "implementationNotes"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

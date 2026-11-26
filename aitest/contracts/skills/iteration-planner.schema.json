@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/skills/iteration-planner.schema.json",
+  "title": "iteration-planner skill schemas",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "requirementDraft": {
+          "$ref": "../shared/common.schema.json#/$defs/requirementDraft"
+        },
+        "frontendApps": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/appKey" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "apiDependencies": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/apiDependency" },
+          "uniqueItems": true
+        }
+      },
+      "required": ["requirementDraft", "frontendApps"],
+      "additionalProperties": false
+    },
+    "output": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "nextAction": {
+              "oneOf": [
+                { "const": "platform_sync" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "iterationPlans": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "../shared/common.schema.json#/$defs/iterationPlan"
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              },
+              "required": ["iterationPlans"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

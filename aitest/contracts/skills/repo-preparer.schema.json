@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/skills/repo-preparer.schema.json",
+  "title": "repo-preparer skill schemas",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "repo": { "$ref": "../shared/common.schema.json#/$defs/repoUrl" },
+        "branch": { "$ref": "../shared/common.schema.json#/$defs/branchName" },
+        "baseBranch": { "$ref": "../shared/common.schema.json#/$defs/branchName" },
+        "workingRoot": { "$ref": "../shared/common.schema.json#/$defs/nullableAbsolutePath" },
+        "packageManagerHint": {
+          "$ref": "../shared/common.schema.json#/$defs/nullablePackageManager"
+        }
+      },
+      "required": ["repo", "branch", "baseBranch"],
+      "additionalProperties": false
+    },
+    "output": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "nextAction": {
+              "oneOf": [
+                { "const": "api_contract_checker" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "workspace": { "$ref": "../shared/common.schema.json#/$defs/absolutePath" },
+                "packageManager": {
+                  "$ref": "../shared/common.schema.json#/$defs/packageManager"
+                },
+                "nodeVersion": { "$ref": "../shared/common.schema.json#/$defs/nodeVersion" },
+                "needsCodegen": { "type": "boolean" },
+                "prepareChecks": {
+                  "type": "object",
+                  "properties": {
+                    "cleanWorktree": { "type": "boolean" },
+                    "branchReady": { "type": "boolean" },
+                    "depsReady": { "type": "boolean" }
+                  },
+                  "required": ["cleanWorktree", "branchReady", "depsReady"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["workspace", "packageManager", "nodeVersion", "needsCodegen", "prepareChecks"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

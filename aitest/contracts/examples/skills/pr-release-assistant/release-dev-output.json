@@ -1,0 +1,21 @@
+{
+  "status": "success",
+  "riskLevel": "medium",
+  "humanConfirmationRequired": false,
+  "nextAction": "done",
+  "data": {
+    "commitMessage": null,
+    "prDraft": null,
+    "releaseSuggestion": null,
+    "prUrl": null,
+    "pipelineId": 300901,
+    "environment": "dev"
+  },
+  "audit": {
+    "summary": "dev 发布已触发，等待平台回填状态",
+    "artifacts": [
+      "pipeline:300901"
+    ]
+  },
+  "errors": []
+}

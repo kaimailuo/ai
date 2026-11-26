@@ -1,0 +1,65 @@
+{
+  "project": "frontend-ai-orchestrator",
+  "updatedAt": "2026-04-16T00:00:00+08:00",
+  "phase": "design-complete-skill-only-ready",
+  "currentRecommendation": "先跑通 skill-only 工作流，后续再平滑补后端骨架",
+  "frozenDecisions": [
+    "只做前端开发自动化",
+    "后端只提供接口，不进入后端业务开发链路",
+    "发布平台仍然是 Requirement/Iteration/Branch/Pipeline 的事实源",
+    "最小执行单元是前端 Iteration",
+    "优先采用多个 skill + 一个轻量总控 skill",
+    "后端骨架属于后续可选增强，而不是当前必做项"
+  ],
+  "completedArtifacts": [
+    "docs/frontend-ai-orchestrator-architecture.md",
+    "docs/frontend-ai-orchestrator-run-example.md",
+    "docs/frontend-ai-orchestrator-api-contracts.md",
+    "docs/frontend-ai-orchestrator-minimal-schema.md",
+    "docs/frontend-ai-orchestrator-skill-schemas.md",
+    "docs/frontend-ai-orchestrator-platform-runtime-profile.md",
+    "docs/frontend-ai-orchestrator-picasso-adapter-mapping.md",
+    "docs/frontend-ai-orchestrator-repo-preparer-runtime-spec.md",
+    "docs/frontend-ai-orchestrator-migration-roadmap.md",
+    "contracts/shared/common.schema.json",
+    "contracts/skills/*.schema.json",
+    "contracts/examples/skills/**",
+    "profiles/picasso-adapter-profile.json",
+    "profiles/repo-runtime-profile.json",
+    "skills/private/frontend-orchestrator/SKILL.md",
+    "skills/private/requirement-intake/SKILL.md",
+    "skills/private/iteration-planner/SKILL.md",
+    "skills/private/platform-sync/SKILL.md",
+    "skills/private/repo-preparer/SKILL.md",
+    "skills/private/quality-gate/SKILL.md",
+    "skills/private/api-contract-checker/SKILL.md",
+    "skills/private/frontend-implementer/SKILL.md",
+    "skills/private/pr-release-assistant/SKILL.md"
+  ],
+  "implementedSkillBatch": [
+    "frontend-orchestrator",
+    "requirement-intake",
+    "iteration-planner",
+    "platform-sync",
+    "repo-preparer",
+    "quality-gate",
+    "api-contract-checker",
+    "frontend-implementer",
+    "pr-release-assistant"
+  ],
+  "nextOptions": [
+    "基于现有 skill/schema/examples 跑通一个真实 skill-only 流程",
+    "开始补最小后端骨架：startRun/resumeRun/getRunStatus + runs/iterations/run_events",
+    "继续把 platform-sync 对齐真实平台接口字段",
+    "补静态运行配置：Picasso Adapter Profile 与 Repo Runtime Profile",
+    "将 repo-preparer 按多仓执行规范落成真正的 workspace/runtime checker",
+    "基于完整两批 skill 进行一次真实 skill-only 演练"
+  ],
+  "backendSkeletonScopeIfStarted": [
+    "实现 startRun/resumeRun/getRunStatus",
+    "实现 runs/iterations/run_events 持久化",
+    "实现 orchestrator 主循环",
+    "实现 skill mock adapter",
+    "先不做 GitLab webhook 和深度平台联调"
+  ]
+}

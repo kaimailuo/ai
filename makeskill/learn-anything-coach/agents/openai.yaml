@@ -1,0 +1,4 @@
+interface:
+  display_name: "Learn Anything Coach"
+  short_description: "用路径、测试和反馈循环快速掌握新主题"
+  default_prompt: "Use $learn-anything-coach to create a structured learning path for a topic I want to master."

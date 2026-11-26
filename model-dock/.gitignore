@@ -1,0 +1,14 @@
+node_modules/
+out/
+dist/
+release/
+coverage/
+.DS_Store
+*.log
+deploy/sub2api/.env
+deploy/sub2api/admin-access.json
+deploy/sub2api/data/
+deploy/sub2api/postgres/
+deploy/sub2api/redis/
+deploy/sub2api/letsencrypt/
+deploy/sub2api/backups/

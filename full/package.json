@@ -1,0 +1,22 @@
+{
+	"name": "fullstack-monorepo",
+	"version": "0.1.0",
+	"private": true,
+	"packageManager": "pnpm@10.8.0",
+	"scripts": {
+		"dev": "turbo run dev --parallel",
+		"build": "turbo run build",
+		"typecheck": "turbo run typecheck",
+		"lint": "turbo run lint",
+		"test": "turbo run test",
+		"docker:up": "docker compose -f infra/docker-compose.yml up -d",
+		"docker:down": "docker compose -f infra/docker-compose.yml down",
+		"db:migrate": "pnpm --filter @fullstack/api prisma:migrate",
+		"db:seed": "pnpm --filter @fullstack/api seed"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "1.9.4",
+		"turbo": "2.1.1",
+		"typescript": "5.6.3"
+	}
+}

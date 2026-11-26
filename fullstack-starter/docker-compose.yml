@@ -1,0 +1,50 @@
+services:
+  # MySQL: 主业务数据库（开发环境）
+  mysql:
+    # 8.4 是当前 LTS 线，和 Prisma/MySQL2 兼容性稳定
+    image: mysql:8.4
+    container_name: fs_mysql
+    restart: unless-stopped
+    environment:
+      # root 仅用于容器初始化和本地排障，不作为业务连接用户
+      MYSQL_ROOT_PASSWORD: root
+      # 首次启动时自动创建业务库与业务用户
+      MYSQL_DATABASE: app_db
+      MYSQL_USER: app
+      MYSQL_PASSWORD: app
+    ports:
+      # 主机 3306 -> 容器 3306，方便本地工具直连
+      - "3306:3306"
+    volumes:
+      # 持久化数据，避免重启容器后丢库
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      # 探活：验证 MySQL 服务是否可接受连接
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uapp -papp"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Redis: 缓存与消息场景使用（后续周会接入）
+  redis:
+    image: redis:7-alpine
+    container_name: fs_redis
+    restart: unless-stopped
+    ports:
+      # 主机 6379 -> 容器 6379
+      - "6379:6379"
+    volumes:
+      # 持久化 Redis 数据（开发环境可按需清理）
+      - redis_data:/data
+    healthcheck:
+      # 探活：返回 PONG 代表可用
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  # MySQL 数据卷
+  mysql_data:
+  # Redis 数据卷
+  redis_data:

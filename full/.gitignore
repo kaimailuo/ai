@@ -1,0 +1,10 @@
+.DS_Store
+node_modules
+.turbo
+dist
+coverage
+*.log
+.env
+.env.local
+apps/*/.env
+apps/*/.env.local

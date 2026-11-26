@@ -1,0 +1,22 @@
+{
+  "status": "success",
+  "riskLevel": "medium",
+  "humanConfirmationRequired": false,
+  "nextAction": "quality_gate",
+  "data": {
+    "changedFiles": [
+      "src/pages/activity/index.tsx",
+      "src/components/status-card/index.tsx",
+      "src/api/activity.ts"
+    ],
+    "implementationNotes": [
+      "用户状态字段缺失时展示默认空态",
+      "保留 mock 开关用于联调前验证"
+    ]
+  },
+  "audit": {
+    "summary": "web-h5 前端实现完成，已准备进入质量校验",
+    "artifacts": []
+  },
+  "errors": []
+}

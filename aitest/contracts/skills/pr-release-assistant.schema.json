@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/skills/pr-release-assistant.schema.json",
+  "title": "pr-release-assistant skill schemas",
+  "$defs": {
+    "draftInput": {
+      "type": "object",
+      "properties": {
+        "mode": { "const": "draft" },
+        "workspace": { "$ref": "../shared/common.schema.json#/$defs/absolutePath" },
+        "requirementId": { "type": "integer", "minimum": 1 },
+        "iterationId": { "type": "integer", "minimum": 1 },
+        "changedFiles": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/relativeFilePath" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "checks": {
+          "$ref": "../shared/common.schema.json#/$defs/checkResults"
+        }
+      },
+      "required": ["mode", "workspace", "requirementId", "iterationId", "changedFiles", "checks"],
+      "additionalProperties": false
+    },
+    "executePushInput": {
+      "type": "object",
+      "properties": {
+        "mode": { "const": "execute_push" },
+        "workspace": { "$ref": "../shared/common.schema.json#/$defs/absolutePath" },
+        "iterationId": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["mode", "workspace", "iterationId"],
+      "additionalProperties": false
+    },
+    "releaseDevInput": {
+      "type": "object",
+      "properties": {
+        "mode": { "const": "release_dev" },
+        "iterationId": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["mode", "iterationId"],
+      "additionalProperties": false
+    },
+    "releaseQaInput": {
+      "type": "object",
+      "properties": {
+        "mode": { "const": "release_qa" },
+        "iterationId": { "type": "integer", "minimum": 1 }
+      },
+      "required": ["mode", "iterationId"],
+      "additionalProperties": false
+    },
+    "input": {
+      "oneOf": [
+        { "$ref": "#/$defs/draftInput" },
+        { "$ref": "#/$defs/executePushInput" },
+        { "$ref": "#/$defs/releaseDevInput" },
+        { "$ref": "#/$defs/releaseQaInput" }
+      ]
+    },
+    "draftOutput": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "status": { "const": "success" },
+            "nextAction": {
+              "oneOf": [
+                { "const": "push_and_create_pr" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "commitMessage": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" },
+                "prDraft": { "$ref": "../shared/common.schema.json#/$defs/prDraft" },
+                "releaseSuggestion": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" },
+                "prUrl": { "type": "null" },
+                "pipelineId": { "type": "null" },
+                "environment": { "type": "null" }
+              },
+              "required": ["commitMessage", "prDraft", "releaseSuggestion", "prUrl", "pipelineId", "environment"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "executePushOutput": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "status": { "const": "success" },
+            "nextAction": {
+              "oneOf": [
+                { "const": "release_dev" },
+                { "const": "release_qa" },
+                { "const": "done" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "commitMessage": { "type": "null" },
+                "prDraft": { "type": "null" },
+                "releaseSuggestion": {
+                  "$ref": "../shared/common.schema.json#/$defs/nullableNonEmptyString"
+                },
+                "prUrl": { "$ref": "../shared/common.schema.json#/$defs/mergeRequestUrl" },
+                "pipelineId": { "type": "null" },
+                "environment": { "type": "null" }
+              },
+              "required": ["commitMessage", "prDraft", "releaseSuggestion", "prUrl", "pipelineId", "environment"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "releaseDevOutput": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "status": { "const": "success" },
+            "nextAction": {
+              "oneOf": [
+                { "const": "done" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "commitMessage": { "type": "null" },
+                "prDraft": { "type": "null" },
+                "releaseSuggestion": { "type": "null" },
+                "prUrl": { "type": "null" },
+                "pipelineId": {
+                  "$ref": "../shared/common.schema.json#/$defs/pipelineId"
+                },
+                "environment": { "const": "dev" }
+              },
+              "required": ["commitMessage", "prDraft", "releaseSuggestion", "prUrl", "pipelineId", "environment"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "releaseQaOutput": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "status": { "const": "success" },
+            "nextAction": {
+              "oneOf": [
+                { "const": "done" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "commitMessage": { "type": "null" },
+                "prDraft": { "type": "null" },
+                "releaseSuggestion": { "type": "null" },
+                "prUrl": { "type": "null" },
+                "pipelineId": {
+                  "$ref": "../shared/common.schema.json#/$defs/pipelineId"
+                },
+                "environment": { "const": "qa" }
+              },
+              "required": ["commitMessage", "prDraft", "releaseSuggestion", "prUrl", "pipelineId", "environment"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "output": {
+      "oneOf": [
+        { "$ref": "#/$defs/draftOutput" },
+        { "$ref": "#/$defs/executePushOutput" },
+        { "$ref": "#/$defs/releaseDevOutput" },
+        { "$ref": "#/$defs/releaseQaOutput" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "requirementDraft": {
+    "title": "活动会场改版",
+    "docUrl": "https://yuque.example.com/rd/active-campaign-redesign",
+    "summary": "活动会场视觉重构，增加状态展示区与活动进度信息",
+    "owner": "product.a"
+  },
+  "frontendApps": [
+    "web-h5",
+    "admin-console"
+  ],
+  "apiDependencies": [
+    "GET /activity/detail",
+    "GET /activity/user-status"
+  ]
+}

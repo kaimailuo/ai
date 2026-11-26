@@ -1,0 +1,26 @@
+{
+  "status": "success",
+  "riskLevel": "medium",
+  "humanConfirmationRequired": true,
+  "nextAction": "push_and_create_pr",
+  "data": {
+    "commitMessage": "feat(p-web-h5-2026-03-21): support activity campaign redesign",
+    "prDraft": {
+      "title": "feat: 活动会场改版",
+      "summary": [
+        "完成活动会场页面重构",
+        "接入活动详情接口",
+        "对用户状态缺失字段增加兼容逻辑"
+      ]
+    },
+    "releaseSuggestion": "建议先发 dev",
+    "prUrl": null,
+    "pipelineId": null,
+    "environment": null
+  },
+  "audit": {
+    "summary": "已生成 commit 和 PR 草稿，等待推送确认",
+    "artifacts": []
+  },
+  "errors": []
+}

@@ -1,0 +1,21 @@
+{
+  "status": "success",
+  "riskLevel": "low",
+  "humanConfirmationRequired": false,
+  "nextAction": "pr_release_assistant",
+  "data": {
+    "checks": {
+      "lint": "passed",
+      "typecheck": "passed",
+      "test": "passed",
+      "build": "passed"
+    },
+    "failedCommands": [],
+    "rawSummary": "lint、typecheck、test、build 全部通过"
+  },
+  "audit": {
+    "summary": "质量门禁全部通过",
+    "artifacts": []
+  },
+  "errors": []
+}

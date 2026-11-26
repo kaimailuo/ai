@@ -1,0 +1,7 @@
+{
+  "repo": "git@gitlab.example.com:fe/web-h5.git",
+  "branch": "p-web-h5-2026-03-21",
+  "baseBranch": "master",
+  "workingRoot": "/Users/kaimailuo/projects/workspace/runs/run_20260321_001",
+  "packageManagerHint": "yarn"
+}

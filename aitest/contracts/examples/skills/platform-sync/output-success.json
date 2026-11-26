@@ -1,0 +1,34 @@
+{
+  "status": "success",
+  "riskLevel": "low",
+  "humanConfirmationRequired": false,
+  "nextAction": "repo_preparer",
+  "data": {
+    "requirementId": 50123,
+    "iterations": [
+      {
+        "iterationId": 88001,
+        "appKey": "web-h5",
+        "repo": "git@gitlab.example.com:fe/web-h5.git",
+        "branch": "p-web-h5-2026-03-21",
+        "baseBranch": "master"
+      },
+      {
+        "iterationId": 88002,
+        "appKey": "admin-console",
+        "repo": "git@gitlab.example.com:fe/admin-console.git",
+        "branch": "p-admin-console-2026-03-21",
+        "baseBranch": "master"
+      }
+    ]
+  },
+  "audit": {
+    "summary": "平台已创建 1 个需求和 2 个前端迭代",
+    "artifacts": [
+      "requirement:50123",
+      "iteration:88001",
+      "iteration:88002"
+    ]
+  },
+  "errors": []
+}

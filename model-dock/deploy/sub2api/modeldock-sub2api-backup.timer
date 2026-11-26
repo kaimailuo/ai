@@ -1,0 +1,10 @@
+[Unit]
+Description=每日备份 ModelDock Sub2API
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 Asia/Shanghai
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

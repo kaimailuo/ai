@@ -1,0 +1,309 @@
+{
+  "version": 1,
+  "workspace": {
+    "root": "/Users/kaimailuo/projects/workspace/runs",
+    "strategy": "git-worktree",
+    "pathTemplate": "{runId}/{appKey}",
+    "reuseOnRetry": true,
+    "preserveOnFailure": true,
+    "cleanupOnSuccess": "delayed"
+  },
+  "defaults": {
+    "baseBranch": "master",
+    "install": {
+      "npm": "npm install",
+      "yarn": "yarn install --frozen-lockfile",
+      "pnpm": "pnpm install --frozen-lockfile"
+    },
+    "nodeSwitchFallbacks": [
+      "nvm use",
+      "nvm use 20",
+      "nvm use 16.14"
+    ],
+    "apiGeneration": {
+      "trigger": "before_frontend_planning",
+      "tool": "paul",
+      "defaultCommand": "npm run api",
+      "allowCustomScript": true,
+      "skipWhenToolMissing": true
+    },
+    "qualityCommands": [
+      "lint",
+      "typecheck",
+      "test",
+      "build"
+    ],
+    "env": {
+      "required": [],
+      "optional": []
+    }
+  },
+  "applicationBindings": [
+    {
+      "aliases": [
+        "平台端",
+        "运营端",
+        "校内平台"
+      ],
+      "appKey": "hd-school-manage"
+    },
+    {
+      "aliases": [
+        "学校端"
+      ],
+      "appKey": "hd-school"
+    },
+    {
+      "aliases": [
+        "机构端",
+        "社会力量端"
+      ],
+      "appKey": "hd-mechanism"
+    },
+    {
+      "aliases": [
+        "区县教育局端",
+        "教育局端"
+      ],
+      "appKey": "hd-educationbureau"
+    },
+    {
+      "aliases": [
+        "市教育局端",
+        "市局端"
+      ],
+      "appKey": "city-bureau-manage"
+    }
+  ],
+  "repositories": [
+    {
+      "appKey": "hd-school-manage",
+      "appId": 12,
+      "appName": "好多学校平台端",
+      "repo": "http://192.168.101.206/fe/hd-school-manage",
+      "cloneUrl": "ssh://git@192.168.101.206:10022/fe/hd-school-manage.git",
+      "baseBranch": "master",
+      "runtime": {
+        "nodeVersion": null,
+        "versionSource": "repo_or_profile",
+        "packageManager": null
+      },
+      "installCommand": null,
+      "codegen": {
+        "enabled": false,
+        "command": null,
+        "runWhen": []
+      },
+      "credentials": {
+        "gitProfile": "default-git",
+        "platformProfile": "picasso-default"
+      },
+      "env": {
+        "required": [],
+        "optional": []
+      },
+      "healthChecks": {
+        "cleanWorktree": true,
+        "branchReady": true,
+        "depsReady": false
+      }
+    },
+    {
+      "appKey": "hd-school",
+      "appId": 3,
+      "appName": "好多学校端",
+      "repo": "http://192.168.101.206/fe/hd-school",
+      "cloneUrl": "ssh://git@192.168.101.206:10022/fe/hd-school.git",
+      "baseBranch": "master",
+      "runtime": {
+        "nodeVersion": null,
+        "versionSource": "repo_or_profile",
+        "packageManager": null
+      },
+      "installCommand": null,
+      "codegen": {
+        "enabled": false,
+        "command": null,
+        "runWhen": []
+      },
+      "credentials": {
+        "gitProfile": "default-git",
+        "platformProfile": "picasso-default"
+      },
+      "env": {
+        "required": [],
+        "optional": []
+      },
+      "healthChecks": {
+        "cleanWorktree": true,
+        "branchReady": true,
+        "depsReady": false
+      }
+    },
+    {
+      "appKey": "hd-mechanism",
+      "appId": 65,
+      "appName": "社会力量端",
+      "repo": "http://192.168.101.206/fe/hd-mechanism",
+      "cloneUrl": "ssh://git@192.168.101.206:10022/fe/hd-mechanism.git",
+      "baseBranch": "master",
+      "runtime": {
+        "nodeVersion": null,
+        "versionSource": "repo_or_profile",
+        "packageManager": null
+      },
+      "installCommand": null,
+      "codegen": {
+        "enabled": false,
+        "command": null,
+        "runWhen": []
+      },
+      "credentials": {
+        "gitProfile": "default-git",
+        "platformProfile": "picasso-default"
+      },
+      "env": {
+        "required": [],
+        "optional": []
+      },
+      "healthChecks": {
+        "cleanWorktree": true,
+        "branchReady": true,
+        "depsReady": false
+      }
+    },
+    {
+      "appKey": "hd-educationbureau",
+      "appId": 6,
+      "appName": "教育局端pc",
+      "repo": "http://192.168.101.206/fe/hd-educationbureau",
+      "cloneUrl": "ssh://git@192.168.101.206:10022/fe/hd-educationbureau.git",
+      "baseBranch": "master",
+      "runtime": {
+        "nodeVersion": null,
+        "versionSource": "repo_or_profile",
+        "packageManager": null
+      },
+      "installCommand": null,
+      "codegen": {
+        "enabled": false,
+        "command": null,
+        "runWhen": []
+      },
+      "credentials": {
+        "gitProfile": "default-git",
+        "platformProfile": "picasso-default"
+      },
+      "env": {
+        "required": [],
+        "optional": []
+      },
+      "healthChecks": {
+        "cleanWorktree": true,
+        "branchReady": true,
+        "depsReady": false
+      }
+    },
+    {
+      "appKey": "city-bureau-manage",
+      "appId": 55,
+      "appName": "市教育局管理端",
+      "repo": "http://192.168.101.206/fe/city-bureau-manage",
+      "cloneUrl": "ssh://git@192.168.101.206:10022/fe/city-bureau-manage.git",
+      "baseBranch": "master",
+      "runtime": {
+        "nodeVersion": null,
+        "versionSource": "repo_or_profile",
+        "packageManager": null
+      },
+      "installCommand": null,
+      "codegen": {
+        "enabled": false,
+        "command": null,
+        "runWhen": []
+      },
+      "credentials": {
+        "gitProfile": "default-git",
+        "platformProfile": "picasso-default"
+      },
+      "env": {
+        "required": [],
+        "optional": []
+      },
+      "healthChecks": {
+        "cleanWorktree": true,
+        "branchReady": true,
+        "depsReady": false
+      }
+    },
+    {
+      "appKey": "web-h5",
+      "repo": "git@gitlab.example.com:fe/web-h5.git",
+      "cloneUrl": "git@gitlab.example.com:fe/web-h5.git",
+      "baseBranch": "master",
+      "runtime": {
+        "nodeVersion": "16.20.2",
+        "versionSource": "nvmrc_or_engines_or_profile",
+        "packageManager": "yarn"
+      },
+      "installCommand": "yarn install --frozen-lockfile",
+      "codegen": {
+        "enabled": true,
+        "command": "yarn genApi",
+        "runWhen": [
+          "before_implement",
+          "before_quality_gate"
+        ]
+      },
+      "credentials": {
+        "gitProfile": "default-git",
+        "platformProfile": "picasso-default"
+      },
+      "env": {
+        "required": [
+          "NODE_ENV"
+        ],
+        "optional": [
+          "API_BASE_URL"
+        ]
+      },
+      "healthChecks": {
+        "cleanWorktree": true,
+        "branchReady": true,
+        "depsReady": true
+      }
+    },
+    {
+      "appKey": "admin-console",
+      "repo": "git@gitlab.example.com:fe/admin-console.git",
+      "cloneUrl": "git@gitlab.example.com:fe/admin-console.git",
+      "baseBranch": "master",
+      "runtime": {
+        "nodeVersion": "18.19.0",
+        "versionSource": "profile",
+        "packageManager": "pnpm"
+      },
+      "installCommand": "pnpm install --frozen-lockfile",
+      "codegen": {
+        "enabled": false,
+        "command": null,
+        "runWhen": []
+      },
+      "credentials": {
+        "gitProfile": "default-git",
+        "platformProfile": "picasso-default"
+      },
+      "env": {
+        "required": [
+          "NODE_ENV"
+        ],
+        "optional": []
+      },
+      "healthChecks": {
+        "cleanWorktree": true,
+        "branchReady": true,
+        "depsReady": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "workspace": "/Users/kaimailuo/projects/workspace/runs/run_20260321_001/web-h5",
+  "appKey": "web-h5",
+  "requirementDraft": {
+    "title": "活动会场改版",
+    "docUrl": "https://yuque.example.com/rd/active-campaign-redesign",
+    "summary": "活动会场视觉重构，增加状态展示区与活动进度信息",
+    "owner": "product.a"
+  },
+  "taskScope": [
+    "活动会场页面改版",
+    "活动状态卡片接入",
+    "接口字段兼容处理"
+  ],
+  "contractStatus": "partial",
+  "fixMode": false
+}

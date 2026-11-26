@@ -1,0 +1,58 @@
+// Prisma 数据模型定义文件。
+// 当前主线使用 MySQL。
+generator client {
+  // 生成到 node_modules/@prisma/client，
+  // Nest 项目里可直接 `import { PrismaClient } from '@prisma/client'`。
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  // Prisma 7 中连接 URL 放到 prisma.config.ts，这里只保留 provider。
+  provider = "mysql"
+}
+
+// 角色枚举：先做最小闭环 USER/ADMIN。
+enum Role {
+  USER
+  ADMIN
+}
+
+// 用户模型：后续认证、权限、业务都围绕它扩展。
+model User {
+  // 主键，自增。
+  id           Int      @id @default(autoincrement())
+  // 基础信息。
+  name         String   @db.VarChar(30)
+  email        String   @unique @db.VarChar(191)
+  // 密码哈希：只存哈希，永不存明文。
+  // 先用可空，避免历史数据迁移时卡住；新注册用户一定会写入。
+  passwordHash String?  @db.VarChar(255)
+  // 角色：默认普通用户。
+  role         Role     @default(USER)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // 一个用户可以拥有多个登录会话（多设备登录）。
+  sessions     RefreshSession[]
+}
+
+// 刷新会话表：用于持久化 Refresh Token 对应的服务端会话状态。
+model RefreshSession {
+  id               Int       @id @default(autoincrement())
+  // 会话唯一标识，写入 refresh token payload。
+  sid              String    @unique @db.VarChar(191)
+  userId           Int
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // 不直接存 refresh token 明文，只存 hash。
+  refreshTokenHash String    @db.VarChar(64)
+  // 记录客户端信息，后续可做设备管理与审计。
+  userAgent        String?   @db.VarChar(255)
+  ip               String?   @db.VarChar(64)
+  // 过期时间与撤销时间。
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  @@index([userId])
+  @@index([expiresAt])
+}

@@ -1,0 +1,17 @@
+{
+  "mode": "draft",
+  "workspace": "/Users/kaimailuo/projects/workspace/runs/run_20260321_001/web-h5",
+  "requirementId": 50123,
+  "iterationId": 88001,
+  "changedFiles": [
+    "src/pages/activity/index.tsx",
+    "src/components/status-card/index.tsx",
+    "src/api/activity.ts"
+  ],
+  "checks": {
+    "lint": "passed",
+    "typecheck": "passed",
+    "test": "passed",
+    "build": "passed"
+  }
+}

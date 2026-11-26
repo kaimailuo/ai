@@ -1,0 +1,4 @@
+interface:
+  display_name: "ManimCE 最佳实践"
+  short_description: "指导 ManimCE 场景、动画、公式、三维相机与渲染调试实践"
+  default_prompt: "使用 $manimce-best-practices 帮我实现并检查这个 ManimCE 动画场景。"

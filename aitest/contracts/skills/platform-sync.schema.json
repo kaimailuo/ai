@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/skills/platform-sync.schema.json",
+  "title": "platform-sync skill schemas",
+  "$defs": {
+    "iterationRecord": {
+      "type": "object",
+      "properties": {
+        "iterationId": { "type": "integer", "minimum": 1 },
+        "appKey": { "$ref": "../shared/common.schema.json#/$defs/appKey" },
+        "repo": { "$ref": "../shared/common.schema.json#/$defs/repoUrl" },
+        "branch": { "$ref": "../shared/common.schema.json#/$defs/branchName" },
+        "baseBranch": { "$ref": "../shared/common.schema.json#/$defs/branchName" }
+      },
+      "required": ["iterationId", "appKey", "repo", "branch"],
+      "additionalProperties": false
+    },
+    "input": {
+      "type": "object",
+      "properties": {
+        "requirementDraft": {
+          "$ref": "../shared/common.schema.json#/$defs/requirementDraft"
+        },
+        "iterationPlans": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/iterationPlan" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "operator": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" }
+      },
+      "required": ["requirementDraft", "iterationPlans"],
+      "additionalProperties": false
+    },
+    "output": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "nextAction": {
+              "oneOf": [
+                { "const": "repo_preparer" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "requirementId": { "type": "integer", "minimum": 1 },
+                "iterations": {
+                  "type": "array",
+                  "items": { "$ref": "#/$defs/iterationRecord" },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              },
+              "required": ["requirementId", "iterations"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

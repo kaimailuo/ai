@@ -1,0 +1,24 @@
+{
+  "status": "success",
+  "riskLevel": "low",
+  "humanConfirmationRequired": false,
+  "nextAction": "api_contract_checker",
+  "data": {
+    "workspace": "/Users/kaimailuo/projects/workspace/runs/run_20260321_001/web-h5",
+    "packageManager": "yarn",
+    "nodeVersion": "16.20.2",
+    "needsCodegen": true,
+    "prepareChecks": {
+      "cleanWorktree": true,
+      "branchReady": true,
+      "depsReady": true
+    }
+  },
+  "audit": {
+    "summary": "仓库准备完成，可以进入接口契约检查",
+    "artifacts": [
+      "/Users/kaimailuo/projects/workspace/runs/run_20260321_001/web-h5"
+    ]
+  },
+  "errors": []
+}

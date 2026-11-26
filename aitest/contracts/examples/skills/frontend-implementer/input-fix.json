@@ -1,0 +1,11 @@
+{
+  "workspace": "/Users/kaimailuo/projects/workspace/runs/run_20260321_001/web-h5",
+  "appKey": "web-h5",
+  "requirementDraft": null,
+  "contractStatus": null,
+  "fixMode": true,
+  "latestErrors": [
+    "typecheck failed: src/pages/activity/index.tsx:42 property 'statusText' does not exist",
+    "build failed: missing export from src/api/activity.ts"
+  ]
+}

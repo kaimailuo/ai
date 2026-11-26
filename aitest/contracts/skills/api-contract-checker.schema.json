@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/skills/api-contract-checker.schema.json",
+  "title": "api-contract-checker skill schemas",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "appKey": { "$ref": "../shared/common.schema.json#/$defs/appKey" },
+        "workspace": { "$ref": "../shared/common.schema.json#/$defs/absolutePath" },
+        "docUrl": { "$ref": "../shared/common.schema.json#/$defs/nullableHttpUrl" },
+        "apiDependencies": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/apiDependency" },
+          "uniqueItems": true
+        },
+        "mockSources": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" },
+          "uniqueItems": true
+        }
+      },
+      "required": ["appKey", "workspace"],
+      "additionalProperties": false
+    },
+    "output": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "nextAction": {
+              "oneOf": [
+                { "const": "frontend_implementer" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "type": "object",
+              "properties": {
+                "contractStatus": {
+                  "$ref": "../shared/common.schema.json#/$defs/contractStatus"
+                },
+                "confirmedApis": {
+                  "type": "array",
+                  "items": { "$ref": "../shared/common.schema.json#/$defs/apiDependency" },
+                  "uniqueItems": true
+                },
+                "missingApis": {
+                  "type": "array",
+                  "items": { "$ref": "../shared/common.schema.json#/$defs/apiDependency" },
+                  "uniqueItems": true
+                },
+                "fallbackPlan": {
+                  "$ref": "../shared/common.schema.json#/$defs/nullableNonEmptyString"
+                }
+              },
+              "required": ["contractStatus", "confirmedApis", "missingApis", "fallbackPlan"],
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

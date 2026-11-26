@@ -1,0 +1,10 @@
+node_modules
+package.json
+package-lock.json
+bun.lock
+.gitignore
+
+# 根仓库统一管理时，保留 UZI-Skill 原先已跟踪的项目配置
+!/.gitignore
+!UZI-Skill/package.json
+!UZI-Skill/.gitignore

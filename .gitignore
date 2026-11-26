@@ -1,0 +1,62 @@
+# macOS
+.DS_Store
+._*
+
+# 本地环境配置与密钥
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.template
+*.pem
+*.key
+
+# Node.js 依赖与构建缓存
+node_modules/
+.pnpm-store/
+.npm/
+dist/
+build/
+.next/
+.nuxt/
+.output/
+.turbo/
+coverage/
+*.tsbuildinfo
+
+# Python 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# 日志与临时文件
+*.log
+*.pid
+*.swp
+*.swo
+*~
+tmp/
+temp/
+.cache/
+
+# 自动化浏览器运行产物
+.playwright-mcp/
+.playwright-browsers/
+playwright-report/
+test-results/
+
+# 当前工作区的生成产物
+outputs/
+/makeskill/media/
+
+# 安装包
+*.dmg
+*.pkg
+*.exe
+*.msi

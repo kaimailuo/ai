@@ -1,0 +1,50 @@
+{
+  "name": "model-dock",
+  "version": "0.4.0",
+  "description": "本地 AI 工具与接入配置管家",
+  "private": true,
+  "author": "ModelDock",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "preview": "vite --config vite.preview.config.ts --host 127.0.0.1",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "lint": "eslint src tests scripts *.ts",
+    "test": "vitest run",
+    "build": "electron-vite build",
+    "package:mac": "electron-builder --mac --dir",
+    "package:win": "electron-builder --win --dir"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "smol-toml": "^1.9.1",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^44.7.2",
+    "electron-builder": "^26.15.3",
+    "electron-vite": "^5.0.0",
+    "eslint": "^9.0.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.0.0",
+    "vite": "^7.0.0",
+    "vitest": "^4.0.0"
+  },
+  "build": {
+    "appId": "local.modeldock.desktop",
+    "productName": "ModelDock",
+    "directories": { "output": "release", "buildResources": "resources" },
+    "files": ["out/**/*", "package.json"],
+    "mac": { "icon": "resources/icon.icns", "category": "public.app-category.developer-tools", "target": ["dmg"] },
+    "win": { "icon": "resources/icon.ico", "target": ["nsis"] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}

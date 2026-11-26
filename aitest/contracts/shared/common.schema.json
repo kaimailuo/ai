@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/shared/common.schema.json",
+  "title": "Frontend AI Orchestrator Shared Schemas",
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": ".*\\S.*"
+    },
+    "nullableNonEmptyString": {
+      "oneOf": [
+        { "$ref": "#/$defs/nonEmptyString" },
+        { "type": "null" }
+      ]
+    },
+    "httpUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://[^\\s]+$"
+    },
+    "nullableHttpUrl": {
+      "oneOf": [
+        { "$ref": "#/$defs/httpUrl" },
+        { "type": "null" }
+      ]
+    },
+    "repoUrl": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^git@[^\\s:]+:[^\\s]+(?:\\.git)?$"
+        },
+        {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+(?:\\.git)?$"
+        }
+      ]
+    },
+    "branchName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?![./])(?!.*\\.\\.)[A-Za-z0-9._/-]{1,255}(?<![/.])$"
+    },
+    "appKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$"
+    },
+    "absolutePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:/|[A-Za-z]:\\\\).+"
+    },
+    "nullableAbsolutePath": {
+      "oneOf": [
+        { "$ref": "#/$defs/absolutePath" },
+        { "type": "null" }
+      ]
+    },
+    "relativeFilePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?![A-Za-z]:\\\\).+\\S.*$"
+    },
+    "packageManager": {
+      "type": "string",
+      "enum": ["npm", "yarn", "pnpm"]
+    },
+    "nullablePackageManager": {
+      "oneOf": [
+        { "$ref": "#/$defs/packageManager" },
+        { "type": "null" }
+      ]
+    },
+    "nodeVersion": {
+      "type": "string",
+      "pattern": "^(?:v)?\\d+(?:\\.\\d+){0,2}$"
+    },
+    "apiDependency": {
+      "type": "string",
+      "pattern": "^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\\s+/\\S+$"
+    },
+    "mergeRequestUrl": {
+      "oneOf": [
+        {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://[^\\s]+/(?:merge_requests|pull)/\\d+$"
+        },
+        { "type": "null" }
+      ]
+    },
+    "pipelineId": {
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "string", "minLength": 1, "pattern": ".*\\S.*" }
+      ]
+    },
+    "nullablePipelineId": {
+      "oneOf": [
+        { "$ref": "#/$defs/pipelineId" },
+        { "type": "null" }
+      ]
+    },
+    "releaseEnvironment": {
+      "type": "string",
+      "enum": ["dev", "qa"]
+    },
+    "nullableReleaseEnvironment": {
+      "oneOf": [
+        { "$ref": "#/$defs/releaseEnvironment" },
+        { "type": "null" }
+      ]
+    },
+    "nextActionString": {
+      "oneOf": [
+        { "$ref": "#/$defs/nonEmptyString" },
+        { "type": "null" }
+      ]
+    },
+    "skillStatus": {
+      "type": "string",
+      "enum": ["success", "needs_confirmation", "failed"]
+    },
+    "riskLevel": {
+      "type": "string",
+      "enum": ["low", "medium", "high"]
+    },
+    "sourceType": {
+      "type": "string",
+      "enum": ["yuque", "feishu", "raw"]
+    },
+    "contractStatus": {
+      "type": "string",
+      "enum": ["ready", "partial", "missing"]
+    },
+    "checkState": {
+      "type": "string",
+      "enum": ["passed", "failed", "skipped"]
+    },
+    "commandName": {
+      "type": "string",
+      "enum": ["lint", "typecheck", "test", "build"]
+    },
+    "audit": {
+      "type": "object",
+      "properties": {
+        "summary": { "$ref": "#/$defs/nonEmptyString" },
+        "artifacts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonEmptyString" },
+          "default": []
+        }
+      },
+      "required": ["summary", "artifacts"],
+      "additionalProperties": false
+    },
+    "errorItem": {
+      "$ref": "#/$defs/nonEmptyString"
+    },
+    "requirementDraft": {
+      "type": "object",
+      "properties": {
+        "title": { "$ref": "#/$defs/nonEmptyString" },
+        "docUrl": { "$ref": "#/$defs/nullableHttpUrl" },
+        "summary": { "$ref": "#/$defs/nonEmptyString" },
+        "owner": { "$ref": "#/$defs/nonEmptyString" }
+      },
+      "required": ["title", "docUrl", "summary", "owner"],
+      "additionalProperties": false
+    },
+    "iterationPlan": {
+      "type": "object",
+      "properties": {
+        "appKey": { "$ref": "#/$defs/appKey" },
+        "tasks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonEmptyString" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "suggestedBaseBranch": { "$ref": "#/$defs/branchName" }
+      },
+      "required": ["appKey", "tasks", "suggestedBaseBranch"],
+      "additionalProperties": false
+    },
+    "prDraft": {
+      "type": "object",
+      "properties": {
+        "title": { "$ref": "#/$defs/nonEmptyString" },
+        "summary": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonEmptyString" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["title", "summary"],
+      "additionalProperties": false
+    },
+    "skillOutputEnvelope": {
+      "type": "object",
+      "properties": {
+        "status": { "$ref": "#/$defs/skillStatus" },
+        "riskLevel": { "$ref": "#/$defs/riskLevel" },
+        "humanConfirmationRequired": { "type": "boolean" },
+        "nextAction": { "$ref": "#/$defs/nextActionString" },
+        "data": { "type": "object" },
+        "audit": { "$ref": "#/$defs/audit" },
+        "errors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/errorItem" },
+          "default": []
+        }
+      },
+      "required": [
+        "status",
+        "riskLevel",
+        "humanConfirmationRequired",
+        "nextAction",
+        "data",
+        "audit",
+        "errors"
+      ],
+      "additionalProperties": false
+    },
+    "checkResults": {
+      "type": "object",
+      "properties": {
+        "lint": { "$ref": "#/$defs/checkState" },
+        "typecheck": { "$ref": "#/$defs/checkState" },
+        "test": { "$ref": "#/$defs/checkState" },
+        "build": { "$ref": "#/$defs/checkState" }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    }
+  }
+}

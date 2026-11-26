@@ -1,0 +1,9 @@
+{
+  "workspace": "/Users/kaimailuo/projects/workspace/runs/run_20260321_001/web-h5",
+  "commands": [
+    "lint",
+    "typecheck",
+    "test",
+    "build"
+  ]
+}

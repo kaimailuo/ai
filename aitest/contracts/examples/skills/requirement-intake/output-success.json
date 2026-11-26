@@ -1,0 +1,30 @@
+{
+  "status": "success",
+  "riskLevel": "medium",
+  "humanConfirmationRequired": false,
+  "nextAction": "iteration_planner",
+  "data": {
+    "requirementDraft": {
+      "title": "活动会场改版",
+      "docUrl": "https://yuque.example.com/rd/active-campaign-redesign",
+      "summary": "活动会场视觉重构，增加状态展示区与活动进度信息",
+      "owner": "product.a"
+    },
+    "frontendApps": [
+      "web-h5",
+      "admin-console"
+    ],
+    "apiDependencies": [
+      "GET /activity/detail",
+      "GET /activity/user-status"
+    ],
+    "risks": [
+      "用户状态接口字段是否已补齐需要确认"
+    ]
+  },
+  "audit": {
+    "summary": "已从语雀文档提取 2 个前端应用和 2 个接口依赖",
+    "artifacts": []
+  },
+  "errors": []
+}

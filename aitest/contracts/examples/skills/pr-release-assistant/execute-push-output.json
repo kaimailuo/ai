@@ -1,0 +1,21 @@
+{
+  "status": "success",
+  "riskLevel": "medium",
+  "humanConfirmationRequired": true,
+  "nextAction": "release_dev",
+  "data": {
+    "commitMessage": null,
+    "prDraft": null,
+    "releaseSuggestion": "建议先触发 dev 发布验证",
+    "prUrl": "https://gitlab.example.com/fe/web-h5/-/merge_requests/9527",
+    "pipelineId": null,
+    "environment": null
+  },
+  "audit": {
+    "summary": "已推送远端并创建 PR，等待发布确认",
+    "artifacts": [
+      "https://gitlab.example.com/fe/web-h5/-/merge_requests/9527"
+    ]
+  },
+  "errors": []
+}

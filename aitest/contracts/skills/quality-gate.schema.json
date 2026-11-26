@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aitest.local/contracts/skills/quality-gate.schema.json",
+  "title": "quality-gate skill schemas",
+  "$defs": {
+    "input": {
+      "type": "object",
+      "properties": {
+        "workspace": { "$ref": "../shared/common.schema.json#/$defs/absolutePath" },
+        "commands": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/commandName" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["workspace", "commands"],
+      "additionalProperties": false
+    },
+    "baseData": {
+      "type": "object",
+      "properties": {
+        "checks": {
+          "$ref": "../shared/common.schema.json#/$defs/checkResults"
+        },
+        "failedCommands": {
+          "type": "array",
+          "items": { "$ref": "../shared/common.schema.json#/$defs/commandName" },
+          "uniqueItems": true
+        },
+        "rawSummary": { "$ref": "../shared/common.schema.json#/$defs/nonEmptyString" }
+      },
+      "required": ["checks", "failedCommands", "rawSummary"],
+      "additionalProperties": false
+    },
+    "successOutput": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "status": { "const": "success" },
+            "humanConfirmationRequired": { "const": false },
+            "nextAction": {
+              "oneOf": [
+                { "const": "pr_release_assistant" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "allOf": [
+                { "$ref": "#/$defs/baseData" },
+                {
+                  "properties": {
+                    "failedCommands": {
+                      "type": "array",
+                      "maxItems": 0
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "failedOutput": {
+      "allOf": [
+        { "$ref": "../shared/common.schema.json#/$defs/skillOutputEnvelope" },
+        {
+          "properties": {
+            "status": { "const": "failed" },
+            "nextAction": {
+              "oneOf": [
+                { "const": "frontend_implementer" },
+                { "type": "null" }
+              ]
+            },
+            "data": {
+              "allOf": [
+                { "$ref": "#/$defs/baseData" },
+                {
+                  "properties": {
+                    "failedCommands": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "../shared/common.schema.json#/$defs/commandName"
+                      },
+                      "minItems": 1,
+                      "uniqueItems": true
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "output": {
+      "oneOf": [
+        { "$ref": "#/$defs/successOutput" },
+        { "$ref": "#/$defs/failedOutput" }
+      ]
+    }
+  }
+}

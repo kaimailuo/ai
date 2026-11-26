@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "adapterName": "picasso-default",
+  "enabled": false,
+  "baseUrl": "https://picasso.haoduo.vip",
+  "auth": {
+    "type": "bearer",
+    "tokenEnv": "PICASSO_TOKEN",
+    "headerName": "Authorization",
+    "prefix": "Bearer"
+  },
+  "defaults": {
+    "timeoutMs": 15000,
+    "retry": {
+      "maxAttempts": 3,
+      "backoffMs": 1000
+    },
+    "async": {
+      "mode": "callback_or_polling",
+      "pollIntervalMs": 3000,
+      "pollTimeoutMs": 120000
+    }
+  },
+  "idempotency": {
+    "requirement": "sourceTicket_or_docUrl_title_hash",
+    "iteration": "runId_appKey",
+    "release": "iterationId_environment",
+    "resumeAction": "runId_iterationId_action"
+  },
+  "requirement": {
+    "plannerLookup": {
+      "source": {
+        "type": "document_title_subheading",
+        "pick": "first_name"
+      },
+      "usersApi": {
+        "method": "GET",
+        "path": "/api/user/list",
+        "managerUserIds": [
+          102,
+          4
+        ],
+        "queryTemplate": {
+          "current": 1,
+          "pageSize": 100,
+          "userId": ""
+        },
+        "matchField": "name",
+        "responseListPath": "data.list",
+        "responseUserIdField": "userId"
+      }
+    },
+    "create": {
+      "method": "POST",
+      "path": "/api/requirement/create",
+      "requestMap": {
+        "title": "name",
+        "plannerUserId": "planer",
+        "status": "status",
+        "docUrl": "doc",
+        "priority": "priority",
+        "summary": "desc",
+        "remark": "remark",
+        "createdAtUnix": "createTime",
+        "updatedAtUnix": "updateTime",
+        "qaTime": "qaTime",
+        "onlineTime": "onlineTime",
+        "uiDocUrl": "ui",
+        "apiDocUrl": "api"
+      },
+      "requiredFields": [
+        "title",
+        "plannerUserId",
+        "status",
+        "docUrl",
+        "priority",
+        "createdAtUnix",
+        "updatedAtUnix"
+      ],
+      "defaults": {
+        "status": 5,
+        "priority": 1
+      },
+      "responseMap": {
+        "requirementId": "data.id",
+        "requestId": "requestId",
+        "asyncOperationId": "data.taskId"
+      }
+    }
+  },
+  "iteration": {
+    "naming": {
+      "format": "{requirementName}-{applicationName}",
+      "applicationNameSource": "repo-runtime-profile.repositories[].appName"
+    },
+    "create": {
+      "method": "POST",
+      "path": "/api/home/iteration/add",
+      "requestMap": {
+        "title": "name",
+        "requirementIds": "requirementIds",
+        "appId": "appId",
+        "status": "status"
+      },
+      "requiredFields": [
+        "title",
+        "requirementIds",
+        "appId",
+        "status"
+      ],
+      "defaults": {
+        "status": 0
+      },
+      "responseMap": {
+        "iterationId": "data.id",
+        "branch": "data.branch",
+        "requestId": "requestId",
+        "asyncOperationId": "data.taskId"
+      },
+      "branchReadyCheck": {
+        "mode": "field_or_polling",
+        "field": "data.branch"
+      }
+    }
+  },
+  "release": {
+    "trigger": {
+      "method": "POST",
+      "path": "/api/pipeline/create",
+      "requestMap": {
+        "iterationId": "iterationId",
+        "environment": "env",
+        "templateId": "templateId"
+      },
+      "requiredFields": [
+        "iterationId",
+        "environment"
+      ],
+      "responseMap": {
+        "pipelineId": "data.pipelineId",
+        "requestId": "requestId",
+        "asyncOperationId": "data.taskId"
+      }
+    },
+    "status": {
+      "mode": "callback_or_polling",
+      "poll": {
+        "method": "GET",
+        "path": "/api/pipeline/active",
+        "queryMap": {
+          "iterationId": "iterationId"
+        },
+        "responseMap": {
+          "status": "data.status",
+          "pipelineId": "data.pipelineId"
+        }
+      },
+      "callback": {
+        "eventTypes": [
+          "git.pipeline",
+          "mozart.callback",
+          "k8s.callback"
+        ]
+      }
+    }
+  },
+  "errors": {
+    "authFailed": [
+      "401",
+      "403",
+      "TOKEN_INVALID"
+    ],
+    "duplicateRequirement": [
+      "REQUIREMENT_EXISTS"
+    ],
+    "duplicateIteration": [
+      "ITERATION_EXISTS"
+    ],
+    "branchNotReady": [
+      "BRANCH_NOT_READY"
+    ],
+    "timeout": [
+      "TIMEOUT",
+      "GATEWAY_TIMEOUT"
+    ]
+  }
+}

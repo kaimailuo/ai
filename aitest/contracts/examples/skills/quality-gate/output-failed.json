@@ -1,0 +1,27 @@
+{
+  "status": "failed",
+  "riskLevel": "medium",
+  "humanConfirmationRequired": false,
+  "nextAction": "frontend_implementer",
+  "data": {
+    "checks": {
+      "lint": "passed",
+      "typecheck": "failed",
+      "test": "skipped",
+      "build": "failed"
+    },
+    "failedCommands": [
+      "typecheck",
+      "build"
+    ],
+    "rawSummary": "typecheck 和 build 失败，需要自动修复后重试"
+  },
+  "audit": {
+    "summary": "质量门禁失败，建议回到 frontend-implementer 修复",
+    "artifacts": []
+  },
+  "errors": [
+    "typecheck failed: src/pages/activity/index.tsx:42 property 'statusText' does not exist",
+    "build failed: missing export from src/api/activity.ts"
+  ]
+}

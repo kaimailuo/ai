@@ -1,0 +1,21 @@
+{
+  "status": "needs_confirmation",
+  "riskLevel": "medium",
+  "humanConfirmationRequired": true,
+  "nextAction": "frontend_implementer",
+  "data": {
+    "contractStatus": "partial",
+    "confirmedApis": [
+      "GET /activity/detail"
+    ],
+    "missingApis": [
+      "GET /activity/user-status"
+    ],
+    "fallbackPlan": "先用 mock 和空态兼容逻辑继续开发"
+  },
+  "audit": {
+    "summary": "发现 1 个接口依赖未完全确认",
+    "artifacts": []
+  },
+  "errors": []
+}
