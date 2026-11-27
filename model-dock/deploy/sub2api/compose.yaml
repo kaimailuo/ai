@@ -7,7 +7,7 @@ x-logging: &logging
     max-file: "3"
 services:
   sub2api:
-    image: weishaw/sub2api:0.2.23@sha256:149ddcb8a1c013d1b4d0f3fef86f19e7971d0853befc65d3dbe9996855c53f98
+    image: weishaw/sub2api:0.2.25@sha256:f4dcb7e9cc0f0d4006abb425391c9521331013764720f08b0f111059d6a78e18
     restart: unless-stopped
     mem_limit: 1024m
     cpus: 0.9

@@ -101,7 +101,7 @@ def 卡片(c,x,顶,w,h,角度,底色,句子,手写=False):
 
 def 制作(文件名,手写=False):
     c=canvas.Canvas(str(目录/文件名),pagesize=(宽,高))
-    c.setTitle('We love animals：熊猫贴纸手账小报'+('（手写版）' if 手写 else '（完成版）'))
+    c.setTitle('I like pandas：熊猫贴纸手账小报'+('（手写版）' if 手写 else '（完成版）'))
     色(c,'#FFFCF4')
     c.rect(0,0,宽,高,stroke=0,fill=1)
     # 不规则的浅色纸角与手账小装饰。
@@ -126,15 +126,7 @@ def 制作(文件名,手写=False):
     c.roundRect(189,高-111,462,90,28,stroke=0,fill=1)
     c.circle(204,高-64,27,stroke=0,fill=1)
     c.circle(638,高-60,27,stroke=0,fill=1)
-    四线(c,214,高-79,413,'We love animals',40,True,True)
-    # 副标题作为中央小便签。
-    c.saveState()
-    c.translate(281,高-130)
-    c.rotate(-2)
-    色(c,'#F6E8AF')
-    c.roundRect(0,-62,280,62,17,stroke=0,fill=1)
-    四线(c,16,-39,248,'' if 手写 else 'I like pandas.',24,居中=True)
-    c.restoreState()
+    四线(c,214,高-79,413,'I like pandas',40,True,True)
     # 中央熊猫插画，以透明背景融入纸面。
     c.drawImage(str(目录/'熊猫萌趣插画.png'),235,高-473,width=372,height=279,
                 preserveAspectRatio=True,anchor='c',mask='auto')
@@ -171,12 +163,14 @@ def 制作(文件名,手写=False):
     p=PdfReader(str(目录/文件名))
     assert len(p.pages)==1
     t=p.pages[0].extract_text()
-    assert 'We love animals' in t.replace('\n','')
+    合并文本 = t.replace('\n','')
+    assert 合并文本.count('I like pandas') == 1
+    assert 'We love animals' not in 合并文本
     if not 手写:
-        for s in ['I like pandas.','They are black and white.','They have big bodies.','They have small ears.','They have short tails.','They like bamboo.','They are cute.']:
+        for s in ['They are black and white.','They have big bodies.','They have small ears.','They have short tails.','They like bamboo.','They are cute.']:
             assert s in t,s
 
 if __name__=='__main__':
-    制作('We-love-animals-可爱版.pdf')
-    制作('We-love-animals-可爱手写版.pdf',True)
+    制作('I-like-pandas-可爱版.pdf')
+    制作('I-like-pandas-可爱手写版.pdf',True)
     print('两份可爱版 A4 横向小报已生成。')
