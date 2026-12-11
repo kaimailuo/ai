@@ -33,7 +33,7 @@ export async function reviewProduction(raw: unknown, rawStage: ProductionReviewS
   const problems = productionReviewProblems(project, stage);
   if (problems.length) throw new Error(problems.join('\n'));
   if (stage !== 'storyboard' && stage !== 'captions') {
-    const kinds: MediaCheckItem['kind'][] = stage === 'images' ? ['image'] : stage === 'speech' ? ['image', project.narrationMode === 'scenes' ? 'speech' : 'narration'] : ['image', 'speech', 'narration', 'bgm', 'captions'];
+    const kinds: MediaCheckItem['kind'][] = stage === 'images' ? ['image', 'video'] : stage === 'speech' ? ['image', 'video', project.narrationMode === 'scenes' ? 'speech' : 'narration'] : ['image', 'video', 'speech', 'narration', 'bgm', 'captions'];
     const report = await (options.checkMedia ?? checkProjectMedia)(project, { signal: options.signal, kinds });
     const failures = productionMediaProblems(project, report, stage);
     if (failures.length) throw new Error(failures.join('\n'));
@@ -45,7 +45,7 @@ export async function reviewProduction(raw: unknown, rawStage: ProductionReviewS
 /** 制作审核不接受静音警告或缺项；手动导出继续使用原素材检查规则。 */
 export function productionMediaProblems(project: Project, report: MediaCheckReport, stage: 'images' | 'speech' | 'export'): string[] {
   const required: { kind: MediaCheckItem['kind']; sceneId?: string; path: string | null }[] = [
-    ...project.scenes.map((scene) => ({ kind: 'image' as const, sceneId: scene.id, path: scene.imagePath })),
+    ...project.scenes.map((scene) => scene.video ? { kind: 'video' as const, sceneId: scene.id, path: scene.video.path } : { kind: 'image' as const, sceneId: scene.id, path: scene.imagePath }),
     ...(stage !== 'images' ? project.narrationMode === 'scenes'
       ? project.scenes.map((scene) => ({ kind: 'speech' as const, sceneId: scene.id, path: scene.speech?.path ?? null }))
       : [{ kind: 'narration' as const, sceneId: undefined, path: project.narrationPath }] : []),

@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { AISettingsView, GeneratedScene } from '../shared/ai';
 import type { Project } from '../shared/project';
 import { sceneReplacementWarning } from '../shared/project';
 import { inspectCoverage, mergeTextWork, partComplete, planText, sourceUnits, type TextWork } from '../shared/text-plan';
 import { runTextWork, TextRunControl } from '../shared/text-run';
+import { TaskCancellationContext } from './TaskCancellationContext';
+import { useProductionGenerator } from './ProductionGenerationContext';
+import { productionInstructions } from '../shared/production';
 
 export default function LongTextWorkspace({ project, settings, instructions, disabled, onBusyChange, onWork, onCheckpoint, onRewrite, onStoryboard }: {
   project: Project; settings: AISettingsView | null; instructions: string; disabled: boolean;
@@ -11,12 +14,24 @@ export default function LongTextWorkspace({ project, settings, instructions, dis
   onRewrite(original: string, rewritten: string, instructions: string, model: string): void;
   onStoryboard(scenes: GeneratedScene[]): void;
 }) {
+  const cancellation = useContext(TaskCancellationContext);
   const [message, setMessage] = useState('');
   const [running, setRunning] = useState(false);
   const active = useRef<TextRunControl | null>(null);
   const work = project.textWork;
   const stale = work && (work.sourceScript !== project.script || work.category !== project.category || work.instructions !== instructions);
   const configured = Boolean(settings?.hasKey && settings.encryptionAvailable);
+  const generationBlocked = disabled || running ? '当前工具正在处理任务，请等待或停止。' : instructions !== productionInstructions(project.production?.setup) ? '工具中的补充要求与制作计划不同，请先核对。' : '';
+  async function generatePlanned(kind: TextWork['kind']) {
+    if (!work || stale || work.kind !== kind) { plan(kind); return; }
+    if (!configured) throw new Error('请先配置文本模型；分段预览已保留。');
+    const indices = work.parts.flatMap((part, index) => partComplete(part) ? [] : [index]);
+    if (!indices.length) throw new Error('全部段已有候选，请先核对来源覆盖并明确整体采用，不重复生成。');
+    await run(indices);
+  }
+  const completedCandidates = Boolean(work && !stale && work.parts.length && work.parts.every(partComplete));
+  useProductionGenerator('rewrite-segmented', { project, pendingCandidates: completedCandidates && work?.kind === 'rewrite', blocked: generationBlocked, run: () => generatePlanned('rewrite') });
+  useProductionGenerator('storyboard-segmented', { project, pendingCandidates: completedCandidates && work?.kind === 'storyboard', blocked: generationBlocked, run: () => generatePlanned('storyboard') });
   useEffect(() => () => { void active.current?.cancel((id) => window.desktop!.cancelAI(id)).catch(() => undefined); }, []);
   function plan(kind: TextWork['kind']) {
     if (!project.script.trim()) return;
@@ -28,11 +43,12 @@ export default function LongTextWorkspace({ project, settings, instructions, dis
     if (!work || stale || active.current || !settings || !window.desktop || !indices.length) return;
     if (!window.confirm(`将向 ${settings.settings.baseUrl} 使用模型 ${settings.settings.model}，按序处理所选 ${indices.length} 段，最多 ${indices.length} 次请求，每次输出上限 4096 Token（不是精确用量或价格）。只发送各段原文、类别、补充要求与来源编号；跨段一致性不保证。可能计费，遇错停止，不自动重试；成功段不重发。是否继续？`)) return;
     const control = new TextRunControl(); active.current = control; setRunning(true); onBusyChange(true); setMessage('正在保存并串行处理分段，可取消后续提交……');
+    const release = cancellation?.track(() => control.cancel((taskId) => window.desktop!.cancelAI(taskId)));
     try {
       const latest = await runTextWork({ work, indices, control, checkpoint: onCheckpoint, onWork, request: (request) => window.desktop!.runAI(request) });
       setMessage(`已保存 ${latest.parts.filter(partComplete).length}/${latest.parts.length} 段有效候选。${control.cancelled ? '已取消后续提交；在途请求可能已计费。' : '遇错停止，未自动补跑；请查看覆盖明细。'}`);
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : '处理未完成，成功候选保留；请核对任务与草稿，不要盲目重发。'); }
-    finally { active.current = null; setRunning(false); onBusyChange(false); }
+    finally { release?.(); active.current = null; setRunning(false); onBusyChange(false); }
   }
   let merged: ReturnType<typeof mergeTextWork> | undefined; let mergeError = '';
   if (work) { try { merged = mergeTextWork(work); } catch (cause) { mergeError = cause instanceof Error ? cause.message : '不能合并'; } }

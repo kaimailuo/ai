@@ -3,6 +3,14 @@ import type { AIOutcome, AIRequest, AISettingsView, SaveAISettings } from './ai'
 import { imageVersionSchema, type ImageVersion, type ImageRequest, type ImageOutcome, type ImageProgress } from './images';
 import { speechClipSchema, speechOptionsSchema, speechSceneDuration, type SpeechClip, type SpeechRequest, type SpeechOutcome, type SpeechProgress } from './speech';
 import { subtitleTimelineSchema } from './captions';
+import { captionStyleSchema } from './caption-style';
+import { visualLibrarySchema, type VisualLibrary } from './visual-library';
+import type { CatalogOverview } from './project-catalog';
+import { audioEditSchema, audioFadeSchema } from './audio-edit';
+import type { Preferences } from './preferences';
+import { coverSchema, watermarkSchema } from './branding';
+import { cameraSchema, transitionSchema } from './camera';
+import { videoClipSchema } from './video-clip';
 import type { ArtifactCheck, DraftInput, PreparedArtifact, RecoveryOverview, RecoveryDraft } from './recovery';
 import type { ExportStartResult, MediaCheckReport } from './media-check';
 import { textWorkSchema } from './text-plan';
@@ -16,9 +24,14 @@ export const sceneSchema = z.object({
   imagePath: z.string().max(4096).nullable(),
   imageVersions: z.array(imageVersionSchema).max(20).optional(),
   speech: speechClipSchema.nullable().optional(),
+  speechFade: audioFadeSchema.optional(),
   subtitleTimeline: subtitleTimelineSchema.optional(),
+  characterIds: z.array(z.string().uuid()).max(6).optional(),
+  promptTemplateId: z.string().uuid().nullable().optional(),
   duration: z.number().min(1).max(60),
   motion: z.enum(['still', 'zoom']),
+  camera: cameraSchema.optional(),
+  video: videoClipSchema.optional(),
 });
 
 export const projectSchema = z.object({
@@ -28,13 +41,18 @@ export const projectSchema = z.object({
   script: z.string().max(30000),
   aspect: z.enum(['portrait', 'landscape']),
   resolution: z.enum(['720p', '1080p']),
-  transition: z.enum(['cut', 'fade']),
+  transition: transitionSchema,
   captions: z.boolean(),
+  captionStyle: captionStyleSchema.optional(),
+  visualLibrary: visualLibrarySchema.optional(),
   narrationPath: z.string().max(4096).nullable(),
   narrationMode: z.enum(['global', 'scenes']).optional(),
   speechOptions: speechOptionsSchema.optional(),
   bgmPath: z.string().max(4096).nullable(),
   bgmVolume: z.number().min(0).max(1),
+  audioEdit: audioEditSchema.optional(),
+  cover: coverSchema.optional(),
+  watermark: watermarkSchema.optional(),
   textWork: textWorkSchema.optional(),
   production: productionSchema.optional(),
   scenes: z.array(sceneSchema).min(1).max(100).superRefine((scenes, context) => {
@@ -77,11 +95,34 @@ export interface DesktopAPI {
   reviewProduction(project: Project, stage: ProductionReviewStage): Promise<ProductionReview>;
   checkProjectMedia(project: Project): Promise<MediaCheckReport>;
   getRecovery(): Promise<RecoveryOverview>;
+  exportDiagnostics(): Promise<string | null>;
+  resourceSummary(): Promise<import('./resources').ResourceSummary>;
+  importVideoClip(): Promise<{ path: string; duration: number; preview: string } | null>;
+  renderHtmlAnimation(request: import('./html-animation').HTMLAnimation): Promise<import('./html-animation').GeneratedAnimation>;
+  cancelHtmlAnimation(): Promise<void>;
+  selectLocalASRFile(kind: 'engine' | 'model'): Promise<string | null>;
+  recognizeLocalAudio(request: import('./local-asr').LocalASRRequest): Promise<import('./local-asr').LocalASRResult | null>;
+  cancelLocalASR(): Promise<void>;
+  selectAlignmentFile(kind: 'engine' | 'dictionary' | 'model'): Promise<string | null>;
+  alignLocalAudio(request: import('./forced-alignment').ForcedAlignmentRequest): Promise<import('./forced-alignment').ForcedAlignmentResult | null>;
+  importLyrics(): Promise<import('./music-video').ImportedLyrics | null>;
+  getRenderQueue(): Promise<import('./render-queue').RenderQueueOverview>;
+  addRenderQueue(project: Project, mode?: import('./production').ExportMode, reuseCache?: boolean): Promise<string>;
+  runRenderQueue(concurrency?: 1 | 2): Promise<void>;
+  setRenderQueuePriority(id: string, priority: number): Promise<void>;
+  cancelRenderQueue(id: string): Promise<void>;
+  forgetRenderQueue(id: string): Promise<void>;
+  releaseRenderQueueLock(): Promise<void>;
+  previewQueuedVideo(id: string): Promise<string>;
+  revealQueuedVideo(id: string): Promise<void>;
+  onRenderQueue(listener: (overview: import('./render-queue').RenderQueueOverview) => void): () => void;
   saveDraft(draft: DraftInput): Promise<number>;
   loadDraft(id: string): Promise<{ draft: RecoveryDraft; previews: Record<string, string> }>;
   dismissDraft(id: string, revision: number): Promise<void>;
   checkArtifact(taskId: string, artifactId: string): Promise<ArtifactCheck>;
   prepareArtifact(taskId: string, artifactId: string, scene: Scene): Promise<PreparedArtifact>;
+  prepareCachedArtifact(taskId: string, artifactId: string, project: Project, targetId: string, imageSize: ImageRequest['size']): Promise<PreparedArtifact>;
+  prepareTextCandidate(taskId: string, artifactId: string, request: import('./ai').TextRecoveryRequest): Promise<import('./ai').RecoveredTextResult>;
   onBeforeClose(callback: () => Promise<boolean>): () => void;
   getSpeechSettings(): Promise<AISettingsView>;
   saveSpeechSettings(input: SaveAISettings): Promise<AISettingsView>;
@@ -102,10 +143,34 @@ export interface DesktopAPI {
   importAudio(): Promise<string | null>;
   saveProject(project: Project): Promise<string | null>;
   openProject(): Promise<OpenedProject | null>;
-  startExport(project: Project, workspaceId?: string, mode?: ExportMode): Promise<ExportStartResult | null>;
-  exportSubtitles(project: Project, workspaceId?: string): Promise<string | null>;
+  packageProject(project: Project): Promise<string | null>;
+  cancelProjectPackage(): Promise<void>;
+  getProjectCatalog(): Promise<CatalogOverview>;
+  openCatalogProject(id: string): Promise<OpenedProject>;
+  archiveCatalogProject(id: string, archived: boolean): Promise<void>;
+  previewAudioMix(project: Project): Promise<string>;
+  cancelAudioPreview(): Promise<void>;
+  releaseAudioPreview(url: string): Promise<void>;
+  getPreferences(): Promise<Preferences>;
+  savePreferences(preferences: Preferences): Promise<void>;
+  importPreferences(): Promise<Preferences | null>;
+  exportPreferences(preferences: Preferences): Promise<string | null>;
+  previewCover(project: Project, sceneIndex: number): Promise<string>;
+  createTitleCard(project: Project, sceneIndex: number): Promise<ImportedImage>;
+  exportCover(project: Project, sceneIndex: number): Promise<string | null>;
+  renderDraftPreview(project: Project, reuseCache: boolean): Promise<{ url: string; reused: number; saved: number; unavailable: number }>;
+  cancelDraftPreview(): Promise<void>;
+  releaseDraftPreview(url: string): Promise<void>;
+  startExport(project: Project, workspaceId?: string, mode?: ExportMode, reuseCache?: boolean): Promise<ExportStartResult | null>;
+  exportSubtitles(project: Project, workspaceId?: string, format?: 'srt' | 'ass'): Promise<string | null>;
+  importSubtitles(project: Project): Promise<Project | null>;
+  importVisualLibrary(): Promise<VisualLibrary | null>;
+  exportVisualLibrary(library: VisualLibrary): Promise<string | null>;
   cancelExport(): Promise<void>;
+  stopProduction(): Promise<void>;
   revealOutput(path: string): Promise<void>;
+  previewVideo(path?: string, taskId?: string, artifactId?: string): Promise<string>;
+  releaseVideoPreview(url: string): Promise<void>;
   onProgress(callback: (event: ExportProgress) => void): () => void;
 }
 
@@ -122,7 +187,7 @@ export function selectSceneImage(scene: Scene, version: ImageVersion): Scene {
     versions.push({ id: crypto.randomUUID(), path: scene.imagePath, prompt: '', model: '', source: 'imported', createdAt: new Date().toISOString() });
   }
   const existing = versions.find((item) => item.path === version.path) ?? imageVersionSchema.parse(version);
-  return { ...scene, imagePath: version.path, imageVersions: [...versions.filter((item) => item.path !== version.path), existing].slice(-20) };
+  return { ...scene, video: undefined, imagePath: version.path, imageVersions: [...versions.filter((item) => item.path !== version.path), existing].slice(-20) };
 }
 
 export function createProject(): Project {

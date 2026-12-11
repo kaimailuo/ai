@@ -4,15 +4,30 @@ import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promis
 import path from 'node:path';
 import { z } from 'zod';
 import sharp from 'sharp';
-import { artifactSchema, draftInputSchema, draftSchema, taskSchema, type ArtifactCheck, type DraftInput, type PreparedArtifact, type RecoveryDraft, type RecoveryOverview, type RecoveryTask, type TaskArtifact } from '../shared/recovery';
+import { artifactSchema, draftInputSchema, draftSchema, taskSchema, taskPhaseSchema, taskUsageSchema, type TaskUsage, type TaskEvent, type TaskPhase, type ArtifactCheck, type DraftInput, type PreparedArtifact, type RecoveryDraft, type RecoveryOverview, type RecoveryTask, type TaskArtifact } from '../shared/recovery';
 import { loadPcmWave } from './audio/wav';
 import { sceneSchema, adoptSceneSpeech, type Scene } from '../shared/project';
+import { generationParametersSchema, type GenerationParameters } from '../shared/generation-parameters';
+import { recoveredTextResultSchema, textRecoveryRequestSchema, validateScriptReview, type AISettings, type TextRecoveryRequest, type RecoveredTextResult } from '../shared/ai';
+import { assertCachedText } from './generation-parameters';
 
 const uuid = z.string().uuid();
 const MAX_RECORD = 33 * 1024 * 1024;
 // 可选导出依赖快照最多 200 万字符，含 JSON 转义及 UTF-8 后仍有界。
 const MAX_TASK = 16 * 1024 * 1024;
+export class DuplicateRequestError extends Error {
+  constructor() { super('此调用身份已登记或曾尝试提交，已阻止重复请求。请核对任务记录；需要重新调用时须重新确认。'); this.name = 'DuplicateRequestError'; }
+}
 function alive(pid: number): boolean { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; } }
+
+/** 事件仅含枚举、计数与随机身份；不接收服务错误、正文或路径。与任务同一次原子写入。 */
+function withEvent(task: RecoveryTask, type: TaskEvent['type'], artifactId?: string): RecoveryTask {
+  const events = task.events ?? [];
+  if (events.length >= 1200) throw new Error('任务事件超过记录上限，已停止后续处理。');
+  const event: TaskEvent = { sequence: events.length + 1, at: task.updatedAt, type, phase: task.phase,
+    processed: task.processed, succeeded: task.succeeded, failed: task.failed, ...(artifactId ? { artifactId } : {}) };
+  return taskSchema.parse({ ...task, events: [...events, event] });
+}
 
 /** 同目录原子替换；同步文件内容，失败保留旧版本，不清扫其他进程的临时文件。 */
 export async function atomicJson(file: string, value: unknown): Promise<void> {
@@ -104,7 +119,7 @@ export class RecoveryStore {
           let task = await this.readTask(file.slice(0, -5));
           // 只将确认退出的旧进程任务标为中断，不把其他仍活跃的实例误报为失败。
           if (!this.initialized && task.state === 'running' && task.sessionId !== this.sessionId && !alive(task.ownerPid)) {
-            task = { ...task, state: 'interrupted', phase: 'interrupted', updatedAt: new Date().toISOString() };
+            task = withEvent({ ...task, state: 'interrupted', phase: 'interrupted', updatedAt: new Date().toISOString() }, 'interrupted');
             await atomicJson(this.taskFile(task.id), task);
           }
           tasks.push(task);
@@ -114,11 +129,30 @@ export class RecoveryStore {
       return { drafts: drafts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), tasks: tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 100), warnings: [...this.warnings] };
     });
   }
-  async begin(kind: RecoveryTask['kind'], total: number, workspaceId?: string, exportContext?: RecoveryTask['exportContext']): Promise<string> {
+  async begin(kind: RecoveryTask['kind'], total: number, workspaceId?: string, exportContext?: RecoveryTask['exportContext'], requestId?: string): Promise<string> {
     return this.serial(async () => {
       const id = randomUUID(); const now = new Date().toISOString();
-      const task = taskSchema.parse({ id, sessionId: this.sessionId, ownerPid: process.pid, workspaceId: workspaceId ?? null, kind, state: 'running', phase: kind === 'mp4' ? 'rendering' : kind === 'srt' ? 'writing' : 'requesting', createdAt: now, updatedAt: now, total, processed: 0, succeeded: 0, failed: 0, artifacts: [], ...(exportContext ? { exportContext } : {}) });
-      await atomicJson(this.taskFile(id), task); return id;
+      const task = taskSchema.parse({ id, sessionId: this.sessionId, ownerPid: process.pid, workspaceId: workspaceId ?? null, kind, state: 'running', phase: kind === 'mp4' ? 'rendering' : kind === 'srt' || kind === 'ass' ? 'writing' : 'requesting', createdAt: now, updatedAt: now, total, processed: 0, succeeded: 0, failed: 0, artifacts: [], ...(exportContext ? { exportContext } : {}), ...(requestId ? { requestId } : {}) });
+      if (requestId) {
+        // wx 是跨进程的本地原子占位；失败／取消／重启后保留，绝不悄悄重发。
+        const claim = path.join(this.directory, 'requests', `${uuid.parse(requestId)}.json`);
+        await mkdir(path.dirname(claim), { recursive: true, mode: 0o700 });
+        let handle;
+        try { handle = await open(claim, 'wx', 0o600); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new DuplicateRequestError(); throw error; }
+        try { await handle.writeFile(JSON.stringify({ requestId, taskId: id, createdAt: now })); await handle.sync(); }
+        finally { await handle.close(); }
+      }
+      await atomicJson(this.taskFile(id), withEvent(task, 'started')); return id;
+    });
+  }
+  async phase(id: string, phase: TaskPhase): Promise<void> {
+    taskPhaseSchema.parse(phase);
+    return this.serial(async () => {
+      const task = await this.readTask(id);
+      if (task.state !== 'running') throw new Error('任务已经结束，不能记录新阶段。');
+      if (task.phase === phase) return;
+      await atomicJson(this.taskFile(id), withEvent({ ...task, phase, updatedAt: new Date().toISOString() }, 'phase'));
     });
   }
   async item(id: string, artifact?: { kind: TaskArtifact['kind']; path: string; sceneId?: string; image?: TaskArtifact['image']; speech?: TaskArtifact['speech'] }): Promise<void> {
@@ -126,20 +160,68 @@ export class RecoveryStore {
       const task = await this.readTask(id);
       if (task.state !== 'running' || task.processed >= task.total) throw new Error('任务记录状态无效');
       const saved = artifact ? artifactSchema.parse({ id: randomUUID(), ...artifact, sceneId: artifact.sceneId ?? null, ...await fingerprint(artifact.path) }) : null;
-      await atomicJson(this.taskFile(id), { ...task, processed: task.processed + 1, succeeded: task.succeeded + (saved ? 1 : 0), failed: task.failed + (saved ? 0 : 1), updatedAt: new Date().toISOString(), artifacts: saved ? [...task.artifacts, saved] : task.artifacts });
+      const usage = { ...task.usage };
+      if (saved?.kind === 'image') usage.generatedImages = (usage.generatedImages ?? 0) + 1;
+      if (saved?.speech) usage.speechSeconds = (usage.speechSeconds ?? 0) + saved.speech.duration;
+      await atomicJson(this.taskFile(id), withEvent({ ...task, ...(task.usage || saved?.kind === 'image' || saved?.speech ? { usage } : {}), processed: task.processed + 1, succeeded: task.succeeded + (saved ? 1 : 0), failed: task.failed + (saved ? 0 : 1), updatedAt: new Date().toISOString(), artifacts: saved ? [...task.artifacts, saved] : task.artifacts }, 'item', saved?.id));
     });
+  }
+  async usage(id: string, raw: TaskUsage): Promise<void> {
+    const usage = taskUsageSchema.parse(raw);
+    return this.serial(async () => {
+      const task = await this.readTask(id);
+      if (task.state !== 'running') throw new Error('任务已经结束，不能修改用量。');
+      await atomicJson(this.taskFile(id), { ...task, usage: { ...task.usage, ...usage }, updatedAt: new Date().toISOString() });
+    });
+  }
+  async setParameters(id: string, raw: GenerationParameters): Promise<void> {
+    const parameters = generationParametersSchema.parse(raw);
+    return this.serial(async () => {
+      const task = await this.readTask(id);
+      if (task.state !== 'running' || task.processed || task.parameters || task.kind !== parameters.kind) throw new Error('生成参数只能在请求前登记一次。');
+      await atomicJson(this.taskFile(id), { ...task, parameters, updatedAt: new Date().toISOString() });
+    });
+  }
+  async parameters(id: string): Promise<{ parameters: GenerationParameters | undefined; artifacts: TaskArtifact[] }> {
+    return this.serial(async () => { const task = await this.readTask(id); return { parameters: task.parameters, artifacts: task.artifacts }; });
   }
   async textResult(id: string, value: unknown): Promise<void> {
     // 只由主进程传入已校验的 AI 结果，不保存请求、配置、Key、URL 或服务错误体。
     const file = path.join(this.directory, 'results', `${uuid.parse(id)}.json`);
     await atomicJson(file, value); await this.item(id, { kind: 'text', path: file });
   }
+  async prepareTextCandidate(taskId: string, artifactId: string, raw: TextRecoveryRequest, settings: AISettings): Promise<RecoveredTextResult> {
+    return this.serial(async () => {
+      const request = textRecoveryRequestSchema.parse(raw); const task = await this.readTask(taskId);
+      if (task.state === 'running' || task.kind !== request.kind) throw new Error('任务仍在执行或类型不匹配，不能恢复候选。');
+      assertCachedText(task.parameters, request, settings);
+      const artifact = task.artifacts.find((item) => item.id === uuid.parse(artifactId));
+      const expected = path.join(this.directory, 'results', `${task.id}.json`);
+      if (!artifact || artifact.kind !== 'text' || artifact.path !== expected) throw new Error('找不到本任务登记的文本结果文件。');
+      // 校验和解析同一份有界字节，避免先检查路径后重新读取另一份内容。
+      const handle = await open(expected, 'r'); let bytes: Buffer;
+      try {
+        const info = await handle.stat(); const maximum = 1024 * 1024;
+        if (!info.isFile() || info.size <= 0 || info.size > maximum) throw new Error('结果文件过大、为空或不是普通文件。');
+        const buffer = Buffer.alloc(info.size + 1); let size = 0;
+        while (size < buffer.length) { const chunk = await handle.read(buffer, size, buffer.length - size, size); if (!chunk.bytesRead) break; size += chunk.bytesRead; }
+        bytes = buffer.subarray(0, size);
+        if (size !== artifact.bytes || createHash('sha256').update(bytes).digest('hex') !== artifact.sha256) throw new Error('结果文件内容已改变，请核对任务记录；未恢复候选。');
+      } finally { await handle.close(); }
+      let rawResult: unknown;
+      try { rawResult = JSON.parse(bytes.toString('utf8')) as unknown; } catch { throw new Error('历史结果不是有效 JSON，未恢复候选。'); }
+      const parsed = recoveredTextResultSchema.safeParse(rawResult);
+      if (!parsed.success || parsed.data.kind !== request.kind || parsed.data.model !== settings.model) throw new Error('历史候选结构、类型或模型不匹配；分段结果不能作为整篇候选恢复。');
+      if (parsed.data.kind === 'review') validateScriptReview(parsed.data.report, request.script);
+      return parsed.data;
+    });
+  }
   async finish(id: string, state: Exclude<RecoveryTask['state'], 'running' | 'interrupted'>): Promise<void> {
     return this.serial(async () => {
       const task = await this.readTask(id);
       if (task.state !== 'running') return;
       const actual = (state === 'done' && (task.processed < task.total || task.failed > 0)) || state === 'partial' ? (task.succeeded ? 'partial' : 'failed') : state;
-      await atomicJson(this.taskFile(id), { ...task, state: actual, phase: 'finished', updatedAt: new Date().toISOString() });
+      await atomicJson(this.taskFile(id), withEvent({ ...task, state: actual, phase: 'finished', updatedAt: new Date().toISOString() }, 'finished'));
     });
   }
   noteWriteFailure(): void { this.warnings.add('任务记录写入失败：已有产物可能未登记或状态不完整。成功文件与候选不会因此删除，请勿盲目重发付费请求；重启后未完成记录会标为中断。'); }
@@ -186,6 +268,7 @@ export class RecoveryStore {
       if (artifact.kind === 'speech') await loadPcmWave(artifact.path);
       if (artifact.kind === 'text') await json(artifact.path, 1024 * 1024);
       if (artifact.kind === 'srt' && !(await readFile(artifact.path, 'utf8')).includes(' --> ')) throw new Error('SRT 格式无效');
+      if (artifact.kind === 'ass' && !(await readFile(artifact.path, 'utf8')).includes('[Events]')) throw new Error('ASS 格式无效');
       return { valid: true, message: artifact.kind === 'mp4' ? '文件存在且 SHA-256 一致（未完整解码播放，不等于断点续渲染）。' : '文件存在、SHA-256 与格式检查通过；不会自动采用或重发请求。' };
     } catch { return { valid: false, message: '文件缺失、不可读或格式无效；原引用保留，不会自动重生成。' }; }
   }

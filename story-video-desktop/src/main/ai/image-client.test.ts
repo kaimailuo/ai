@@ -11,6 +11,8 @@ import { aiSettingsSchema } from '../../shared/ai';
 import { imageRequestSchema, type ImageRequest } from '../../shared/images';
 import { createProject, projectSchema, selectSceneImage, type Scene } from '../../shared/project';
 import { startMockImages } from '../../../scripts/helpers/mock-images';
+import { libraryFixture } from '../../../scripts/helpers/visual-library-fixture';
+import { sceneImageInput } from '../../shared/visual-library';
 
 const apiKey = 'sk-images-local-test-only';
 async function fixture(action: (mock: Awaited<ReturnType<typeof startMockImages>>, directory: string) => Promise<void>) {
@@ -45,6 +47,24 @@ test('Base64 生图：请求参数、PNG 落盘与缩略图，不保存 Key、�
     assert.equal(mock.requests[0].authorization, `Bearer ${apiKey}`);
     assert.deepEqual(mock.requests[0].body, { model: 'mock-images', prompt: '画一扇窗', n: 1, size: '1024x1536', response_format: 'b64_json' });
     assert.ok(!JSON.stringify(result).includes(apiKey));
+  });
+});
+
+test('角色与模板实际组合经本机 HTTP 单次发送，候选保留版本而不上传参考图或版本元数据', async () => {
+  await fixture(async (mock, directory) => {
+    const project = createProject(); project.visualLibrary = libraryFixture(); const scene = project.scenes[0];
+    scene.prompt = '窗前读信'; scene.characterIds = [project.visualLibrary.characters[0].id]; scene.promptTemplateId = project.visualLibrary.templates[0].id;
+    const input = sceneImageInput(project, scene);
+    const batch = await generateImageBatch({ settings: { baseUrl: mock.baseUrl, model: 'mock-images', timeoutSeconds: 5 }, apiKey,
+      request: { id: randomUUID(), size: '1024x1024', scenes: [{ sceneId: scene.id, ...input }] }, directory, signal: new AbortController().signal, onProgress() {} });
+    assert.equal(mock.requests.length, 1); const body = mock.requests[0].body; assert.ok(body);
+    assert.equal(body.prompt, input.prompt);
+    assert.ok(!JSON.stringify(body).includes('/local/reference.png'));
+    assert.equal('visualContext' in body, false);
+    const item = batch.items[0]; assert.ok(item.ok);
+    assert.deepEqual(item.candidate.visualContext, input.visualContext);
+    const reopened = projectSchema.parse(JSON.parse(JSON.stringify({ ...project, scenes: [selectSceneImage(scene, item.candidate)] })));
+    assert.deepEqual(reopened.scenes[0].imageVersions![0].visualContext, input.visualContext);
   });
 });
 

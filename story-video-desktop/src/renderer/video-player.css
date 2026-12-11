@@ -1,0 +1,6 @@
+.video-player{margin:16px 0;padding:16px;border:1px solid #343b4a;border-radius:8px;background:#11151d}
+.video-player h3{margin:0 0 8px;font-size:13px}
+.video-player video{display:block;width:100%;max-height:65vh;margin-top:12px;background:#000;border-radius:6px}
+.video-player-controls{display:flex;align-items:center;gap:12px;margin-top:10px}
+.video-player-controls label{display:flex;align-items:center;gap:8px;flex:1}
+.video-player-controls input{flex:1;min-width:60px}

@@ -1,5 +1,5 @@
 export interface MediaCheckItem {
-  kind: 'image' | 'speech' | 'narration' | 'bgm' | 'captions';
+  kind: 'image' | 'video' | 'speech' | 'narration' | 'bgm' | 'captions';
   sceneId?: string;
   sceneIndex?: number;
   path: string | null;
@@ -17,7 +17,7 @@ export interface MediaCheckReport {
 export type ExportStartResult = { jobId: string; report: MediaCheckReport } | { blocked: true; report?: MediaCheckReport; problems?: string[] };
 
 export function mediaCheckLabel(item: MediaCheckItem): string {
-  const names = { image: '图片', speech: '按镜配音', narration: '全片配音', bgm: '背景音乐', captions: '字幕时间轴' };
+  const names = { image: '图片', video: '视频片段', speech: '按镜配音', narration: '全片配音', bgm: '背景音乐', captions: '字幕时间轴' };
   return `${item.sceneIndex === undefined ? '' : `分镜 ${item.sceneIndex + 1} · `}${names[item.kind]}`;
 }
 

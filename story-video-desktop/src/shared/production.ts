@@ -1,9 +1,11 @@
 import { z } from 'zod';
+import { sceneImageMatches } from './visual-library';
 import { imageSizes } from './images';
 import { planText } from './text-plan';
 import type { Project } from './project';
 import { speechClipMatches } from './speech';
 import { compileProjectCaptions } from './captions';
+import { transitionSchema } from './camera';
 
 export const productionSteps = ['rewrite', 'storyboard', 'images', 'speech', 'captions', 'export'] as const;
 export type ProductionStep = typeof productionSteps[number];
@@ -27,7 +29,7 @@ export const productionInputSchema = z.object({
   script: z.string().max(30000).refine((value) => Boolean(value.trim()), '请填写视频文案。'),
   aspect: z.enum(['portrait', 'landscape']),
   resolution: z.enum(['720p', '1080p']),
-  transition: z.enum(['cut', 'fade']),
+  transition: transitionSchema,
   captions: z.boolean(),
   narrationMode: z.enum(['global', 'scenes']),
   narrationPath: z.string().min(1).max(4096).nullable(),
@@ -62,6 +64,10 @@ export const productionSchema = z.object({
     storyboard: productionReviewSchema.optional(), images: productionReviewSchema.optional(), speech: productionReviewSchema.optional(),
     captions: productionReviewSchema.optional(), export: productionReviewSchema.optional(),
   }).strict().optional(),
+  execution: z.object({
+    id: z.string().uuid(), planId: z.string().uuid(), state: z.enum(['active', 'paused']), updatedAt: z.string().datetime(),
+    queueId: z.string().uuid().optional(),
+  }).strict().optional(),
 }).strict();
 export type Production = z.infer<typeof productionSchema>;
 
@@ -89,13 +95,19 @@ export function productionOutputSnapshot(project: Project): string {
     aspect: project.aspect, resolution: project.resolution, transition: project.transition, captions: project.captions,
     mode: project.narrationMode ?? 'global', narration: project.narrationMode === 'scenes' ? null : project.narrationPath,
     bgm: project.bgmPath, bgmVolume: project.bgmVolume,
+    ...(project.audioEdit ? { audioEdit: project.audioEdit } : {}),
     scenes: project.scenes.map((scene) => ({
       id: scene.id, text: scene.text, image: scene.imagePath, duration: scene.duration, motion: scene.motion,
+      ...(scene.camera ? { camera: scene.camera } : {}),
+      ...(scene.video ? { video: scene.video } : {}),
       speech: project.narrationMode === 'scenes' && scene.speech ? {
         id: scene.speech.id, path: scene.speech.path, text: scene.speech.text, duration: scene.speech.duration,
+        ...(scene.speechFade ? { fade: scene.speechFade } : {}),
       } : null,
     })),
     subtitles: project.captions ? captionSnapshot(project) : null,
+    ...(project.captionStyle ? { captionStyle: project.captionStyle } : {}),
+    ...(project.watermark ? { watermark: project.watermark } : {}),
   });
 }
 
@@ -148,7 +160,7 @@ export function planProduction(raw: ProductionInput): ProductionPlanRow[] {
 export function applyProductionPlan(project: Project, raw: ProductionInput, id: string, createdAt: string): Project {
   const input = productionInputSchema.parse(raw);
   if (input.narrationPath !== project.narrationPath) throw new Error('全片配音引用已改变，请重新打开制作设置。');
-  const production = productionSchema.parse({ version: 1, setup: input.setup, activeStep: input.setup.textMode === 'rewrite' ? 'rewrite' : 'storyboard', plan: { id, createdAt, input }, ...(project.production?.reviews ? { reviews: project.production.reviews } : {}) });
+  const production = productionSchema.parse({ version: 1, setup: input.setup, activeStep: input.setup.textMode === 'rewrite' ? 'rewrite' : 'storyboard', plan: { id, createdAt, input }, ...(project.production?.reviews ? { reviews: project.production.reviews } : {}), ...(project.production?.execution ? { execution: project.production.execution } : {}) });
   // 不替换任何分镜、素材、字幕、候选或全片音频引用；不触发生成。
   return {
     ...project, title: input.title, category: input.category, script: input.script,
@@ -172,6 +184,7 @@ export function productionReviewSnapshot(project: Project, stage: ProductionRevi
   if (stage === 'storyboard') return JSON.stringify({
     script: project.script, category: project.category, textMode: production.setup.textMode,
     instructions: productionInstructions(production.setup),
+    ...(project.visualLibrary ? { visualLibrary: project.visualLibrary, selections: project.scenes.map(({ id, characterIds, promptTemplateId }) => ({ id, characterIds, promptTemplateId })) } : {}),
     scenes: project.scenes.map(({ id, text, description, prompt }) => ({ id, text, description: description ?? '', prompt })),
   });
   if (stage === 'images') return JSON.stringify({
@@ -179,11 +192,12 @@ export function productionReviewSnapshot(project: Project, stage: ProductionRevi
     size: production.setup.imageSize, aspect: project.aspect,
     scenes: project.scenes.map((scene) => {
       const version = scene.imageVersions?.find((item) => item.path === scene.imagePath);
-      return { id: scene.id, path: scene.imagePath, version: version ? { id: version.id, prompt: version.prompt, source: version.source, size: version.size } : null };
+      return { id: scene.id, path: scene.imagePath, ...(scene.video ? { video: scene.video } : {}), version: version ? { id: version.id, prompt: version.prompt, source: version.source, size: version.size, ...(version.visualContext ? { visualContext: version.visualContext } : {}) } : null };
     }),
   });
   if (stage === 'captions') return JSON.stringify({
     speech: production.reviews?.speech?.id ?? null, enabled: project.captions,
+    ...(project.captionStyle ? { style: project.captionStyle } : {}),
     // 不烧录时也记录当前字幕编辑，重新启用时必须明确重审。
     mode: project.narrationMode ?? 'global', scenes: captionSnapshot(project),
   });
@@ -192,11 +206,15 @@ export function productionReviewSnapshot(project: Project, stage: ProductionRevi
   });
   return JSON.stringify({
     images: production.reviews?.images?.id ?? null,
+    ...(project.audioEdit ? { audioEdit: project.audioEdit } : {}),
     mode: project.narrationMode ?? 'global', narration: project.narrationMode === 'scenes' ? null : project.narrationPath,
     options: project.narrationMode === 'scenes' ? { voice: project.speechOptions?.voice.trim() ?? '', speed: project.speechOptions?.speed ?? 1 } : null,
     scenes: project.scenes.map((scene) => {
       const clip = project.narrationMode === 'scenes' ? scene.speech : null;
-      return { id: scene.id, text: scene.text, duration: scene.duration, speech: clip ? { id: clip.id, path: clip.path, text: clip.text.trim(), voice: clip.voice, speed: clip.speed, duration: clip.duration, model: clip.model } : null };
+      return { id: scene.id, text: scene.text, duration: scene.duration, speech: clip ? {
+        id: clip.id, path: clip.path, text: clip.text.trim(), voice: clip.voice, speed: clip.speed, duration: clip.duration, model: clip.model,
+        ...(scene.speechFade ? { fade: scene.speechFade } : {}),
+      } : null };
     }),
   });
 }
@@ -222,9 +240,10 @@ export function productionReviewProblems(project: Project, stage: ProductionRevi
   }
   if (stage === 'storyboard') return project.scenes.flatMap((scene, index) => scene.text.trim() ? [] : [`分镜 ${index + 1} 的配音稿为空，请先核对分镜。`]);
   if (stage === 'images') return project.scenes.flatMap((scene, index) => {
+    if (scene.video) return [];
     if (!scene.imagePath) return [`分镜 ${index + 1} 尚未采用图片。`];
     const version = scene.imageVersions?.find((item) => item.path === scene.imagePath);
-    return version?.source === 'generated' && version.prompt.trim() !== scene.prompt.trim() ? [`分镜 ${index + 1} 已采用图片的提示词过期，请重新生成或显式选择本地素材。`] : [];
+    return version?.source === 'generated' && !sceneImageMatches(project, scene, version) ? [`分镜 ${index + 1} 已采用图片的提示词过期，请核对角色／模板后重新生成或显式选择本地素材。`] : [];
   });
   if (project.narrationMode !== 'scenes') return project.narrationPath ? [] : ['尚未导入全片配音；半自动配音审核不把缺失音轨视为已完成。'];
   return project.scenes.flatMap((scene, index) => {

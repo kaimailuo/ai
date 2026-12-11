@@ -10,6 +10,8 @@ import { createProject, type Project } from '../shared/project';
 import { compileProjectCaptions, estimateSubtitleTimeline, projectSrt } from '../shared/captions';
 import { exportVideo, ExportCancelled, resolveFfmpeg } from './exporter';
 import { exportSubtitles } from './subtitles';
+import { defaultCaptionStyle } from '../shared/caption-style';
+import { importSubtitleText, projectAss } from '../shared/subtitle-files';
 
 const exec = promisify(execFile);
 async function fixture(action: (directory: string, project: Project) => Promise<void>) {
@@ -33,6 +35,28 @@ async function captionFrames(file: string): Promise<boolean[]> {
   return result;
 }
 const render = (project: Project, outputPath: string, onProgress: (percent: number) => void = () => undefined, signal = new AbortController().signal) => exportVideo({ project, outputPath, size: { width: 320, height: 180 }, signal, onProgress });
+
+test('非默认字幕真实成片像素：顶部红字位置／颜色，ASS 原子导出往返及失败保护', { timeout: 30000 }, async () => {
+  await fixture(async (directory, project) => {
+    project.captionStyle = { ...defaultCaptionStyle, position: 'top', color: '#ff0000', scale: 2 };
+    const output = path.join(directory, '红字.mp4'); await render(project, output);
+    const { stdout } = await exec(await resolveFfmpeg(), ['-v', 'error', '-i', output, '-vf', 'select=eq(n\\,7)', '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { encoding: 'buffer', maxBuffer: 1_000_000 });
+    assert.equal(stdout.length, 320 * 180 * 3);
+    let top = 0; let bottom = 0;
+    for (let i = 0; i < stdout.length; i += 3) {
+      if (stdout[i] > 100 && stdout[i] > stdout[i + 1] * 2 && stdout[i] > stdout[i + 2] * 2) {
+        if (Math.floor(i / 3 / 320) < 80) top++; else bottom++;
+      }
+    }
+    assert.ok(top > 50, `上方红字像素 ${top}`); assert.equal(bottom, 0);
+    const ass = path.join(directory, '样式.ass'); await exportSubtitles(project, ass, 'ass');
+    const before = await readFile(ass, 'utf8'); assert.equal(before, projectAss(project));
+    assert.deepEqual(compileProjectCaptions(importSubtitleText(project, before, 'ass')), compileProjectCaptions(project));
+    project.scenes[0].subtitleTimeline!.cues[0].text = '{不支持}';
+    await assert.rejects(exportSubtitles(project, ass, 'ass'), /花括号/); assert.equal(await readFile(ass, 'utf8'), before);
+    assert.ok(!(await readdir(directory)).some((name) => name.endsWith('.tmp')));
+  });
+});
 
 test('真实逐帧 MP4：出现／消失、间隙、相邻边界、跨镜偏移和 SRT 一致', { timeout: 120000 }, async () => {
   await fixture(async (directory, project) => {

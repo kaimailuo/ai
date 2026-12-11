@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { AISettingsView } from '../shared/ai';
 import type { Project, Scene } from '../shared/project';
 import { speechClipMatches, speechSceneDuration, type SpeechClip, type SpeechItem, type SpeechProgress } from '../shared/speech';
 import { mergeCandidateItems, PreparedTask } from '../shared/task-control';
+import { TaskCancellationContext } from './TaskCancellationContext';
+import { useProductionGenerator } from './ProductionGenerationContext';
+import AudioFadeEditor from './AudioFadeEditor';
 
 function LocalSpeechPlayer({ clip, disabled }: { clip: SpeechClip; disabled: boolean }) {
   const [source, setSource] = useState('');
@@ -38,6 +41,7 @@ interface Props {
 }
 
 export default function SpeechWorkspace(props: Props) {
+  const cancellation = useContext(TaskCancellationContext);
   const [settings, setSettings] = useState<AISettingsView | null>(null);
   const [items, setItems] = useState<SpeechItem[]>([]);
   const [progress, setProgress] = useState<SpeechProgress | null>(null);
@@ -49,6 +53,8 @@ export default function SpeechWorkspace(props: Props) {
   const options = props.project.speechOptions ?? { voice: '', speed: 1 };
   const configured = Boolean(settings?.hasKey && settings.encryptionAvailable && options.voice.trim());
   const missing = props.project.scenes.filter((item) => !item.speech || !speechClipMatches(item.speech, item.text, options));
+  const pendingCandidates = missing.some((item) => items.some((candidate) => candidate.ok && candidate.sceneId === item.id && speechClipMatches(candidate.clip, item.text, options)));
+  useProductionGenerator('speech', { project: props.project, pendingCandidates, blocked: props.disabled || running ? '当前工具正在处理任务，请等待或停止。' : !configured ? '请先配置配音模型和音色。' : pendingCandidates ? '待修复范围已有有效配音候选，请先试听并采用或丢弃，未重复生成。' : !missing.length ? '当前配音引用已齐全；请试听审核或在原工具恢复时长，不自动重新配音。' : '', run: () => generate(missing) });
 
   useEffect(() => {
     let disposed = false;
@@ -69,6 +75,7 @@ export default function SpeechWorkspace(props: Props) {
     if (scenes.some((item) => !item.text.trim())) { setError('本次范围内有空配音稿，请先填写每镜配音文字。'); return; }
     if (!window.confirm(`将向 ${settings.settings.baseUrl} 使用模型 ${settings.settings.model}，逐镜发送最多 ${scenes.length} 次配音请求。音色 ${options.voice.trim()}，语速 ${options.speed}。仅发送各镜配音稿，不发送独立字幕时间轴、图片或音频；可能计费，不自动重试。结果需试听并确认采用，采用后将调整镜头时长并切为按镜配音模式，已有字幕时间轴需要检查确认，是否继续？`)) return;
     const id = crypto.randomUUID(); const task = new PreparedTask(id); activeTask.current = task;
+    const release = cancellation?.track(() => task.cancel((taskId) => window.desktop!.cancelAI(taskId)));
     setRunning(true); props.onBusyChange(true); setError(''); setMessage('正在生成配音候选，不会自动修改镜头……');
     setProgress({ jobId: id, total: scenes.length, completed: 0, message: '准备配音' });
     try {
@@ -83,7 +90,7 @@ export default function SpeechWorkspace(props: Props) {
     } catch {
       if (task.isCancelled) setMessage('配音任务已取消；请核对草稿状态，未自动重发。');
       else { setError('配音任务未完成，请检查客户端状态，不要盲目重复调用。'); setMessage(''); }
-    } finally { activeTask.current = null; setRunning(false); props.onBusyChange(false); }
+    } finally { release?.(); activeTask.current = null; setRunning(false); props.onBusyChange(false); }
   }
 
   return <section className="panel ai-workspace" aria-label="AI 按镜配音">
@@ -103,7 +110,19 @@ export default function SpeechWorkspace(props: Props) {
           {item.ok ? <><p>{item.text}</p><p className="field-help">{item.clip.model} · {item.clip.voice} · {item.clip.speed} 倍速 · 音频 {item.clip.duration.toFixed(3)} 秒 → 镜头 {speechSceneDuration(item.clip.duration).toFixed(3)} 秒</p><LocalSpeechPlayer key={item.clip.id} clip={item.clip} disabled={props.disabled} />{stale && <p className="ai-error">配音稿、音色或语速已改变，或分镜已删除，不能采用此配音；候选仍保留。</p>}<div className="ai-actions"><button className="button primary" disabled={props.disabled || stale} onClick={() => { if (stale) return; props.onUse(item.sceneId, item.clip); setItems((old) => old.filter((entry) => entry !== item)); setMessage('已采用配音并同步镜头时长，已切到按镜配音；请保存项目。'); }}>采用此配音</button><button className="button" disabled={props.disabled} onClick={() => setItems((old) => old.filter((entry) => entry !== item))}>丢弃配音候选</button></div></> : <p className="ai-error">{item.error.message}</p>}
         </article>;
       })}</div>
-      {scene.speech && <article className="ai-candidate" aria-label="当前分镜已采用配音"><h3>当前分镜已采用配音</h3><p className="field-help">{scene.speech.voice} · {scene.speech.speed} 倍速 · {scene.speech.duration.toFixed(3)} 秒{props.project.narrationMode !== 'scenes' ? ' · 全片模式下不参与导出' : ''}</p>{!speechClipMatches(scene.speech, scene.text, options) && <p className="ai-error">配音文字、音色或语速与当前设置不符，不能通过制作审核；仅文字过期会直接阻止旧手动导出。</p>}<LocalSpeechPlayer key={scene.speech.id} clip={scene.speech} disabled={props.disabled} /><div className="ai-actions"><button className="button" disabled={props.disabled || scene.speech.text !== scene.text.trim()} onClick={() => props.onUse(scene.id, scene.speech!)}>恢复配音时长</button><button className="button" disabled={props.disabled} onClick={() => props.onChange({ scenes: props.project.scenes.map((item) => item.id === scene.id ? { ...item, speech: null } : item) })}>移除当前分镜配音</button></div></article>}
+      {scene.speech && <article className="ai-candidate" aria-label="当前分镜已采用配音">
+        <h3>当前分镜已采用配音</h3>
+        <p className="field-help">{scene.speech.voice} · {scene.speech.speed} 倍速 · {scene.speech.duration.toFixed(3)} 秒{props.project.narrationMode !== 'scenes' ? ' · 全片模式下不参与导出' : ''}</p>
+        {!speechClipMatches(scene.speech, scene.text, options) && <p className="ai-error">配音文字、音色或语速与当前设置不符，不能通过制作审核；仅文字过期会直接阻止旧手动导出。</p>}
+        <LocalSpeechPlayer key={scene.speech.id} clip={scene.speech} disabled={props.disabled} />
+        <AudioFadeEditor label="本镜配音" value={scene.speechFade} disabled={props.disabled || props.project.narrationMode !== 'scenes'}
+          onChange={speechFade => props.onChange({ scenes: props.project.scenes.map(item => item.id === scene.id ? { ...item, speechFade } : item) })} />
+        <p className="field-help">淡化以实际配音时长为上限。生成全片混音试听可听到淡化效果。</p>
+        <div className="ai-actions">
+          <button className="button" disabled={props.disabled || scene.speech.text !== scene.text.trim()} onClick={() => props.onUse(scene.id, scene.speech!)}>恢复配音时长</button>
+          <button className="button" disabled={props.disabled} onClick={() => props.onChange({ scenes: props.project.scenes.map((item) => item.id === scene.id ? { ...item, speech: null } : item) })}>移除当前分镜配音</button>
+        </div>
+      </article>}
     </div>
   </section>;
 }

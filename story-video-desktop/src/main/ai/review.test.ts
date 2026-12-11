@@ -1,0 +1,30 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { requestAI, AIRequestError } from './client';
+import { validateScriptReview } from '../../shared/ai';
+import { startMockAI } from '../../../scripts/helpers/mock-ai';
+
+test('审核单次本机 HTTP，返回引用建议且不修改原文，错误引用与截断拒绝', async () => {
+  const mock = await startMockAI();
+  try {
+    const script = '🌞清晨。';
+    const request = { id: randomUUID(), kind: 'review' as const, script, category: 'story' as const, instructions: '' };
+    const run = (model: string) => requestAI({ request, settings: { baseUrl: mock.baseUrl, model, timeoutSeconds: 5 }, apiKey: 'local-review-only', signal: new AbortController().signal });
+    const result = await run('mock');
+    assert.equal(result.kind, 'review'); assert.equal(request.script, script);
+    if (result.kind === 'review') { assert.equal(result.report.issues[0].quote, '🌞清'); assert.equal(result.report.issues[0].end, 3); }
+    await assert.rejects(run('mock-review-bad-quote'), (error) => error instanceof AIRequestError && error.code === 'invalid_response');
+    await assert.rejects(run('mock-truncated'), /长度限制/);
+    assert.equal(mock.requests.length, 3);
+  } finally { await mock.close(); }
+});
+
+test('审核拒绝越界、重复与额外字段，不将建议自动套用正文', () => {
+  const issue = { start: 0, end: 2, quote: '清晨', category: 'clarity', reason: '上下文', suggestion: '补充背景' };
+  assert.deepEqual(validateScriptReview({ summary: '无问题', issues: [] }, '清晨'), { summary: '无问题', issues: [] });
+  assert.throws(() => validateScriptReview({ summary: '建议', issues: [issue, issue] }, '清晨'));
+  assert.throws(() => validateScriptReview({ summary: '建议', issues: [{ ...issue, end: 10 }] }, '清晨'));
+  assert.throws(() => validateScriptReview({ summary: '建议', issues: [issue], rewritten: '另一篇' }, '清晨'));
+  assert.throws(() => validateScriptReview({ summary: '建议', issues: [{ ...issue, end: 1, quote: '\ud83c' }] }, '🌞清晨'));
+});

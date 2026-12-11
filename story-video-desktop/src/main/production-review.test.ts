@@ -166,7 +166,7 @@ test('不完整／部分成功／warning 报告不当作审核通过，不只看
     project = await approve(project, 'storyboard');
     for (const status of ['warning', 'error', 'skipped'] as const) {
       await assert.rejects(reviewProduction(project, 'images', { signal: new AbortController().signal, checkMedia: async (_project, options) => {
-        assert.deepEqual(options.kinds, ['image']);
+        assert.deepEqual(options.kinds, ['image', 'video']);
         return { checkedAt: new Date().toISOString(), canExport: true, items: [{ kind: 'image', sceneId: project.scenes[0].id, path: project.scenes[0].imagePath, active: true, status, messages: ['未完成'] }] };
       } }), /未完成/);
     }

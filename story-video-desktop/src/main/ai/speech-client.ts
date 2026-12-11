@@ -5,6 +5,7 @@ import { aiSettingsSchema, normalizeBaseUrl, type AISettings } from '../../share
 import { speechRequestSchema, type SpeechBatch, type SpeechClip, type SpeechProgress, type SpeechRequest, type SpeechItem } from '../../shared/speech';
 import { MAX_WAV_BYTES, parsePcmWave } from '../audio/wav';
 import { AIRequestError } from './client';
+import type { TaskPhase } from '../../shared/recovery';
 
 async function readAudio(response: Response): Promise<Buffer> {
   if (Number(response.headers.get('content-length')) > MAX_WAV_BYTES) {
@@ -30,6 +31,7 @@ async function readAudio(response: Response): Promise<Buffer> {
 export async function generateSpeechClip(options: {
   settings: AISettings; apiKey: string; text: string; voice: string; speed: number;
   directory: string; signal: AbortSignal; timeoutMs?: number;
+  onPhase?(phase: TaskPhase): Promise<void>;
 }): Promise<SpeechClip> {
   const settings = aiSettingsSchema.parse(options.settings);
   if (!options.apiKey || /\s/u.test(options.apiKey)) throw new AIRequestError('config', '配音 Key 无效，请重新配置。');
@@ -50,6 +52,8 @@ export async function generateSpeechClip(options: {
   let saved = false;
   try {
     assertActive();
+    await options.onPhase?.('requesting');
+    assertActive();
     const response = await fetch(`${normalizeBaseUrl(settings.baseUrl)}/audio/speech`, {
       method: 'POST', redirect: 'error', signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.apiKey}` },
@@ -62,11 +66,14 @@ export async function generateSpeechClip(options: {
       throw new AIRequestError('provider', `配音服务返回 HTTP ${response.status}，未自动重试。`);
     }
     const bytes = await readAudio(response);
+    await options.onPhase?.('validating');
     let wave: ReturnType<typeof parsePcmWave>;
     try { wave = parsePcmWave(bytes); }
     catch { throw new AIRequestError('invalid_response', '配音响应必须是完整 PCM16 WAV，单段大于 0 且不超过 60 秒；未采用任何内容。'); }
     assertActive();
     try {
+      await options.onPhase?.('writing');
+      assertActive();
       await mkdir(options.directory, { recursive: true, mode: 0o700 });
       await writeFile(temporary, wave.buffer, { flag: 'wx', mode: 0o600 });
       assertActive();
@@ -94,6 +101,7 @@ export async function generateSpeechBatch(options: {
   settings: AISettings; apiKey: string; request: SpeechRequest; directory: string; signal: AbortSignal;
   onProgress(progress: SpeechProgress): void;
   onItem?(item: SpeechItem): Promise<void>;
+  onPhase?(phase: TaskPhase): Promise<void>;
 }): Promise<SpeechBatch> {
   const request = speechRequestSchema.parse(options.request);
   const batch: SpeechBatch = { items: [], total: request.scenes.length, state: 'done' };

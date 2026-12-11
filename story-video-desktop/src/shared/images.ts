@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import type { AIErrorCode } from './ai';
+import { visualContextSchema } from './visual-library';
 
 export const imageSizes = ['1024x1024', '1024x1536', '1536x1024', '1024x1792', '1792x1024'] as const;
 export const imageRequestSchema = z.object({
   id: z.string().uuid(),
   workspaceId: z.string().uuid().optional(),
   size: z.enum(imageSizes),
-  scenes: z.array(z.object({ sceneId: z.string().min(1).max(100), prompt: z.string().trim().min(1).max(2000) }).strict()).min(1).max(100),
+  scenes: z.array(z.object({ sceneId: z.string().min(1).max(100), prompt: z.string().trim().min(1).max(2000), visualContext: visualContextSchema.optional() }).strict()).min(1).max(100),
 }).strict().refine((value) => new Set(value.scenes.map((scene) => scene.sceneId)).size === value.scenes.length, '分镜编号不能重复');
 export type ImageRequest = z.infer<typeof imageRequestSchema>;
 export const imageVersionSchema = z.object({
@@ -17,6 +18,7 @@ export const imageVersionSchema = z.object({
   createdAt: z.string().datetime(),
   source: z.enum(['generated', 'imported']),
   size: z.enum(imageSizes).optional(),
+  visualContext: visualContextSchema.optional(),
 });
 export type ImageVersion = z.infer<typeof imageVersionSchema>;
 export interface ImageCandidate extends ImageVersion { preview: string }

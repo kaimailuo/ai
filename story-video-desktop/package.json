@@ -30,7 +30,8 @@
     "test:desktop": "tsc -p tsconfig.main.json && tsx scripts/smoke-desktop.ts",
     "demo:export": "tsx scripts/smoke-export.ts",
     "build": "tsc -p tsconfig.main.json && vite build",
-    "package:mac": "npm run build && electron-builder --mac dmg --x64"
+    "check:release-notices": "tsx scripts/check-release-notices.ts",
+    "package:mac": "npm run check:release-notices && npm run build && electron-builder --mac dmg --x64"
   },
   "dependencies": {
     "ffmpeg-static": "^5.2.0",
@@ -61,6 +62,7 @@
     "productName": "映序",
     "directories": { "output": "release" },
     "files": ["dist/**", "dist-main/**", "package.json"],
+    "extraResources": [{ "from": "docs/release-materials/20261203", "to": "third-party", "filter": ["**/*"] }],
     "asarUnpack": ["node_modules/ffmpeg-static/**", "node_modules/sharp/**", "node_modules/@img/**"],
     "mac": { "target": [{ "target": "dmg", "arch": ["x64"] }], "category": "public.app-category.video" }
   }

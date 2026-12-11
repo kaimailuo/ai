@@ -11,6 +11,7 @@ export function useRecovery(project: Project, dirty: boolean) {
   const workspace = useRef<{ id: string; revision: number; sourceFilePath: string | null }>({ id: crypto.randomUUID(), revision: 0, sourceFilePath: null });
   const latest = useRef({ project, dirty }); latest.current = { project, dirty };
   const lastProject = useRef<Project | null>(null);
+  const keepQueueDraft = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const persisted = useRef({ id: '', revision: 0 });
@@ -69,10 +70,11 @@ export function useRecovery(project: Project, dirty: boolean) {
   async function leave() {
     cancelTimer(); await flush(); const draft = snapshot();
     // 先等待已发出的同版保存，再标记放弃，防止旧请求把草稿重新变为可恢复。
-    if (window.desktop?.dismissDraft && persisted.current.id === draft.id) await window.desktop.dismissDraft(draft.id, persisted.current.revision);
+    if (!keepQueueDraft.current && window.desktop?.dismissDraft && persisted.current.id === draft.id) await window.desktop.dismissDraft(draft.id, persisted.current.revision);
   }
-  function switchWorkspace(sourceFilePath: string | null, recovered?: RecoveryDraft) {
+  function switchWorkspace(sourceFilePath: string | null, recovered?: RecoveryDraft, fromQueue = false) {
     cancelTimer();
+    keepQueueDraft.current = fromQueue;
     workspace.current = recovered ? { id: recovered.id, revision: recovered.revision, sourceFilePath } : { id: crypto.randomUUID(), revision: 0, sourceFilePath };
     lastProject.current = null; persisted.current = { id: '', revision: 0 };
     setStatus(recovered ? '草稿已恢复，等待自动保存' : '尚无自动草稿'); setError('');
@@ -81,7 +83,7 @@ export function useRecovery(project: Project, dirty: boolean) {
     cancelTimer(); const draft = snapshot();
     try {
       await flush(true);
-      if (window.desktop?.dismissDraft && persisted.current.id === draft.id) await window.desktop.dismissDraft(draft.id, persisted.current.revision);
+      if (!keepQueueDraft.current && window.desktop?.dismissDraft && persisted.current.id === draft.id) await window.desktop.dismissDraft(draft.id, persisted.current.revision);
       setError('');
     } catch { setError('项目已手动保存，但旧自动草稿的标记更新失败；原草稿保留，请在恢复列表中核对。'); }
     workspace.current.sourceFilePath = filePath; setStatus('已手动保存项目');

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { aiSettingsSchema, normalizeBaseUrl, type AISettings } from '../../shared/ai';
 import { imageRequestSchema, type ImageBatch, type ImageCandidate, type ImageProgress, type ImageRequest, type ImageItem } from '../../shared/images';
 import { AIRequestError } from './client';
+import type { TaskPhase } from '../../shared/recovery';
 
 const MAX_IMAGE = 20 * 1024 * 1024;
 const MAX_JSON = 28 * 1024 * 1024;
@@ -52,6 +53,8 @@ function checkStatus(response: Response): void {
 export async function generateImage(options: {
   settings: AISettings; apiKey: string; prompt: string; size: ImageRequest['size'];
   directory: string; signal: AbortSignal; timeoutMs?: number;
+  onPhase?(phase: TaskPhase): Promise<void>;
+  visualContext?: ImageRequest['scenes'][number]['visualContext'];
 }): Promise<ImageCandidate> {
   const settings = aiSettingsSchema.parse(options.settings);
   if (!options.apiKey || /\s/u.test(options.apiKey)) throw new AIRequestError('config', '图片 Key 格式无效，请重新配置。');
@@ -71,6 +74,8 @@ export async function generateImage(options: {
   const temporary = `${output}.tmp`;
   let saved = false;
   try {
+    assertActive();
+    await options.onPhase?.('requesting');
     assertActive();
     const response = await fetch(`${normalizeBaseUrl(settings.baseUrl)}/images/generations`, {
       method: 'POST', redirect: 'error', signal: controller.signal,
@@ -92,6 +97,8 @@ export async function generateImage(options: {
       }
       image = Buffer.from(item.b64_json, 'base64');
     } else if (item.url) {
+      await options.onPhase?.('downloading');
+      assertActive();
       const download = await fetch(safeImageUrl(item.url, settings.baseUrl), { redirect: 'error', signal: controller.signal, credentials: 'omit' });
       if (!download.ok) {
         await download.body?.cancel();
@@ -102,6 +109,7 @@ export async function generateImage(options: {
       image = await readBytes(download, MAX_IMAGE);
     } else throw new AIRequestError('invalid_response', '服务未返回图片内容。');
     if (!image.length || image.length > MAX_IMAGE) throw new AIRequestError('invalid_response', '图片为空或超过 20 MiB 限制。');
+    await options.onPhase?.('validating');
     assertActive();
     let png: Buffer;
     let preview: Buffer;
@@ -115,6 +123,8 @@ export async function generateImage(options: {
     } catch { throw new AIRequestError('invalid_response', '图片损坏、格式不支持或超出解码限制；仅接受静态 PNG／JPEG／WebP。'); }
     assertActive();
     try {
+      await options.onPhase?.('writing');
+      assertActive();
       await mkdir(options.directory, { recursive: true, mode: 0o700 });
       await writeFile(temporary, png, { flag: 'wx', mode: 0o600 });
       assertActive();
@@ -125,7 +135,7 @@ export async function generateImage(options: {
       if (error instanceof AIRequestError) throw error;
       throw new AIRequestError('config', '图片落盘失败，请检查目录权限或磁盘空间；已停止后续生图。');
     }
-    return { id, path: output, prompt: options.prompt, model: settings.model, source: 'generated', size: options.size, createdAt: new Date().toISOString(), preview: `data:image/jpeg;base64,${preview.toString('base64')}` };
+    return { id, path: output, prompt: options.prompt, model: settings.model, source: 'generated', size: options.size, createdAt: new Date().toISOString(), ...(options.visualContext ? { visualContext: options.visualContext } : {}), preview: `data:image/jpeg;base64,${preview.toString('base64')}` };
   } catch (error) {
     if (saved) await rm(output, { force: true }).catch(() => undefined);
     assertActive();
@@ -142,6 +152,7 @@ export async function generateImageBatch(options: {
   settings: AISettings; apiKey: string; request: ImageRequest; directory: string; signal: AbortSignal;
   onProgress(progress: ImageProgress): void;
   onItem?(item: ImageItem): Promise<void>;
+  onPhase?(phase: TaskPhase): Promise<void>;
 }): Promise<ImageBatch> {
   const request = imageRequestSchema.parse(options.request);
   const batch: ImageBatch = { items: [], total: request.scenes.length, state: 'done' };
@@ -149,7 +160,7 @@ export async function generateImageBatch(options: {
     if (options.signal.aborted) { batch.state = 'cancelled'; break; }
     options.onProgress({ jobId: request.id, completed: batch.items.length, total: batch.total, message: `正在生成第 ${batch.items.length + 1}/${batch.total} 镜` });
     try {
-      const candidate = await generateImage({ ...options, prompt: scene.prompt, size: request.size });
+      const candidate = await generateImage({ ...options, prompt: scene.prompt, visualContext: scene.visualContext, size: request.size });
       batch.items.push({ ...scene, ok: true, candidate });
     } catch (cause) {
       const error = cause instanceof AIRequestError ? cause : new AIRequestError('provider', '本镜生成失败，未自动重试。');

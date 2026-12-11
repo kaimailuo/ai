@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import sharp from 'sharp';
-import { projectSchema, type Project } from '../shared/project';
+import { projectSchema, type Project, type Scene } from '../shared/project';
 import { compileSceneCaptions } from '../shared/captions';
+import { layoutCaption } from '../shared/caption-style';
 import { mediaCheckErrors, type MediaCheckItem, type MediaCheckReport } from '../shared/media-check';
 import { assertMedia, AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, resolveFfmpeg } from './media-files';
 import { sceneWave } from './audio/scene-wave';
+import { inspectVideo } from './video-clips';
 
 /** 完整解码到空输出；强制本地音频 demuxer，不接受伪装成音频的播放列表／远程资源。 */
 export async function decodeLocalAudio(filePath: string, binary: string, signal?: AbortSignal, timeoutMs = 30000): Promise<void> {
@@ -65,7 +67,10 @@ export async function checkProjectMedia(raw: Project, options: { signal?: AbortS
     return result;
   }
   for (const [index, scene] of project.scenes.entries()) {
-    if (includes('image')) await inspect({ kind: 'image', sceneId: scene.id, sceneIndex: index, path: scene.imagePath, active: true, status: 'ok', messages: [] }, async () => {
+    if (scene.video && (includes('image') || includes('video'))) await inspect({ kind: 'video', sceneId: scene.id, sceneIndex: index, path: scene.video.path, active: true, status: 'ok', messages: [] }, async () => {
+      await cached(`video:${scene.video!.start}:${scene.duration}:${scene.video!.volume > 0}`, scene.video!.path, async () => { await inspectVideo(scene.video!.path, { start: scene.video!.start, duration: scene.duration, requireAudio: scene.video!.volume > 0, signal: options.signal, timeoutMs: Math.max(1, Math.min(30000, deadline - Date.now())) }); });
+    });
+    if (!scene.video && includes('image')) await inspect({ kind: 'image', sceneId: scene.id, sceneIndex: index, path: scene.imagePath, active: true, status: 'ok', messages: [] }, async () => {
       if (!scene.imagePath) throw new Error(`分镜 ${index + 1} 尚未导入图片。`);
       await cached('image', scene.imagePath, async () => {
         await assertMedia(scene.imagePath!, IMAGE_EXTENSIONS);
@@ -84,7 +89,13 @@ export async function checkProjectMedia(raw: Project, options: { signal?: AbortS
       if (scene.speech) await inspect(speech, async () => { await sceneWave(scene, index); });
       else { speech.status = active ? 'warning' : 'skipped'; speech.messages.push(active ? '未采用按镜配音，本镜将静音。' : '未启用按镜配音。'); items.push(speech); }
     }
-    if (includes('captions') && project.captions) await inspect({ kind: 'captions', sceneId: scene.id, sceneIndex: index, path: null, active: true, status: 'ok', messages: [] }, async () => { compileSceneCaptions({ ...scene, duration: Math.round(scene.duration * 30) / 30 }, project.narrationMode); });
+    if (includes('captions') && project.captions) await inspect({ kind: 'captions', sceneId: scene.id, sceneIndex: index, path: null, active: true, status: 'ok', messages: [] }, async () => {
+      const short = project.resolution === '1080p' ? 1080 : 720; const long = project.resolution === '1080p' ? 1920 : 1280;
+      const roundedScene: Scene = { ...scene, duration: Math.round(scene.duration * 30) / 30 };
+      for (const cue of compileSceneCaptions(roundedScene, project.narrationMode)) {
+        layoutCaption(cue.text, project.aspect === 'portrait' ? short : long, project.aspect === 'portrait' ? long : short, project.captionStyle);
+      }
+    });
   }
   for (const [kind, file, active] of [['narration', project.narrationPath, project.narrationMode !== 'scenes'], ['bgm', project.bgmPath, true]] as const) {
     if (!includes(kind)) continue;

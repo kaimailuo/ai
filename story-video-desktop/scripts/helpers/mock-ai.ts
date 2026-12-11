@@ -31,6 +31,12 @@ export async function startMockAI() {
     const isStoryboard = messages.some((message) => message.content.includes('scenes'));
     const isTest = messages.length === 1;
     let content = isTest ? 'OK' : isStoryboard ? JSON.stringify({ scenes: mockScenes }) : mockRewrite;
+    if (messages.some((message) => message.content.includes('你是中文视频文案审稿人'))) {
+      const source = (messages.find((message) => message.role === 'user')?.content ?? '').split('\n原文：\n')[1] ?? '';
+      const quote = Array.from(source).slice(0, 2).join('');
+      content = JSON.stringify({ summary: '本机模拟审核，仅验证协议和原文保护。', issues: [{ start: 0, end: quote.length,
+        quote: model === 'mock-review-bad-quote' ? '错误引用' : quote, category: 'clarity', reason: '可明确上下文。', suggestion: '请人工检查表达。' }] });
+    }
     if (model.startsWith('mock-mapped')) {
       const user = messages.find((message) => message.role === 'user')?.content ?? '';
       const units = JSON.parse(user.split('原文单元：')[1]) as { id: number; text: string }[];

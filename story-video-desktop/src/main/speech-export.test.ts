@@ -5,7 +5,9 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { exportVideo, ExportCancelled, resolveFfmpeg } from './exporter';
 import { createDemo } from './demo';
-import { adoptSceneSpeech, type Project } from '../shared/project';
+import { adoptSceneSpeech, projectSchema, type Project } from '../shared/project';
+import { applyProductionPlan, applyProductionReview, productionInput, productionOutputSnapshot, productionReviewSnapshot, productionReviewStages, productionReviewState } from '../shared/production';
+import { renderAudioPreview } from './audio/preview';
 import { pcmTone } from '../../scripts/helpers/mock-speech';
 import { assertSpeechTimeline, audioWindow, decodeAudio } from '../../scripts/helpers/check-speech-audio';
 
@@ -35,6 +37,33 @@ test('按镜真实导出：采样率／声道归一化，顺序、缺音静音�
     assertSpeechTimeline(audio, 1.5, 1);
     assert.ok(audioWindow(audio, 1.25, 1.4).rms < 0.001, '首镜多余时长应补静音');
     assert.ok(Math.abs(audio.length / 16000 - 3.5) < 0.05);
+
+    const reviewProject = { ...project, speechOptions: { voice: 'v', speed: 1 }, scenes: [project.scenes[0], project.scenes[2]] };
+    let planned = applyProductionPlan(reviewProject, productionInput(reviewProject), randomUUID(), new Date().toISOString());
+    for (const stage of productionReviewStages) {
+      planned = applyProductionReview(planned, stage, { id: randomUUID(), approvedAt: new Date().toISOString(), snapshot: productionReviewSnapshot(planned, stage) });
+    }
+    const before = productionOutputSnapshot(planned);
+    planned.scenes = [{ ...planned.scenes[0], speechFade: { fadeIn: 0.3, fadeOut: 0.3 } }, planned.scenes[1]];
+    const reopened = projectSchema.parse(JSON.parse(JSON.stringify(planned)));
+    assert.deepEqual(reopened.scenes[0].speechFade, { fadeIn: 0.3, fadeOut: 0.3 });
+    assert.deepEqual(productionReviewStages.map(stage => productionReviewState(reopened, stage)), ['approved', 'approved', 'stale', 'stale', 'stale']);
+    assert.notEqual(productionOutputSnapshot(reopened), before);
+
+    const fadedOutput = path.join(directory, 'speech-fades.mp4');
+    project.scenes[0].speechFade = reopened.scenes[0].speechFade;
+    const signal = new AbortController().signal;
+    await exportVideo({ project, outputPath: fadedOutput, signal, size: { width: 160, height: 284 }, onProgress() {} });
+    const binary = await resolveFfmpeg();
+    const faded = await decodeAudio(binary, fadedOutput);
+    const preview = await renderAudioPreview(project, directory, signal);
+    assert.deepEqual(await decodeAudio(binary, preview.file), faded);
+    const middle = audioWindow(faded, 0.4, 0.65, 440).amplitude;
+    assert.ok(middle > 0.1);
+    assert.ok(audioWindow(faded, 0.02, 0.06, 440).amplitude < middle / 4);
+    assert.ok(audioWindow(faded, 1.04, 1.08, 440).amplitude < middle / 4, '淡出须在配音结束而非镜头补静音结束时完成');
+    assert.ok(audioWindow(faded, 1.25, 2.45).rms < 0.001);
+    assert.ok(audioWindow(faded, 2.6, 2.9, 880).amplitude > 0.1);
     assert.ok(!(await readdir(directory)).some((name) => name.startsWith('.yingxu-export-')));
   });
 });

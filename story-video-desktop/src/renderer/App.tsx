@@ -1,4 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
+import { captionSvg } from '../shared/caption-style';
+import CaptionStyleEditor from './CaptionStyleEditor';
+import SubtitleFiles from './SubtitleFiles';
+import VisualLibraryWorkspace from './VisualLibraryWorkspace';
+import ProjectCatalog from './ProjectCatalog';
+import AudioEditor from './AudioEditor';
+import PreferencesWorkspace from './PreferencesWorkspace';
+import { applyPreferences } from '../shared/preferences';
+import BrandingWorkspace from './BrandingWorkspace';
+import { insertTitleCard } from '../shared/branding';
+import CameraEditor from './CameraEditor';
+import ScenePicture from './ScenePicture';
+import DraftPreview from './DraftPreview';
+import RenderQueueWorkspace from './RenderQueueWorkspace';
+import ModelQueueWorkspace from './ModelQueueWorkspace';
+import type { ModelQueueItem } from './model-queue';
+import MusicVideoWorkspace from './MusicVideoWorkspace';
+import VideoClipEditor from './VideoClipEditor';
+import SceneCard from './SceneCard';
+import HTMLAnimationWorkspace from './HTMLAnimationWorkspace';
+import LocalASRWorkspace from './LocalASRWorkspace';
+import ForcedAlignmentWorkspace from './ForcedAlignmentWorkspace';
 import { adoptSceneSpeech, createProject, splitScript, selectSceneImage, sceneReplacementWarning, type DesktopAPI, type ExportProgress, type Project, type Scene } from '../shared/project';
 import AIWorkspace from './AIWorkspace';
 import ModelSettings from './ModelSettings';
@@ -12,6 +34,12 @@ import MediaWorkspace from './MediaWorkspace';
 import { mediaCheckErrors, type MediaCheckReport } from '../shared/media-check';
 import ProductionSetup from './ProductionSetup';
 import ProductionWorkspace from './ProductionWorkspace';
+import { setProductionRun } from '../shared/production-run';
+import VideoPlayer from './VideoPlayer';
+import { TaskCancellationScope } from '../shared/task-control';
+import { TaskCancellationContext } from './TaskCancellationContext';
+import { ProductionGenerationController } from '../shared/production-generation';
+import { ProductionGenerationContext } from './ProductionGenerationContext';
 import { applyProductionPlan, applyProductionReview, productionOutputSnapshot, productionRepairStep, productionReviewNext, productionStepLabels, type ExportMode, type ProductionInput, type ProductionStep, type ProductionReviewStage } from '../shared/production';
 
 const categories = { story: '故事解说', novel: '小说推文', knowledge: '知识解说' };
@@ -22,6 +50,7 @@ const examples: Record<Project['category'], string> = {
 };
 
 function fileName(value: string | null): string { return value?.split(/[\\/]/).pop() ?? '尚未导入'; }
+const sceneMedia = (scene: Scene) => scene.video?.path ?? scene.imagePath;
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
 function Icon({ name, size = 18 }: { name: 'film' | 'plus' | 'folder' | 'save' | 'export' | 'image' | 'play' | 'check' | 'arrow' | 'music'; size?: number }) {
@@ -38,6 +67,8 @@ function Icon({ name, size = 18 }: { name: 'film' | 'plus' | 'folder' | 'save' |
 }
 
 export default function App() {
+  const cancellation = useRef(new TaskCancellationScope());
+  const generation = useRef(new ProductionGenerationController());
   const [project, setProject] = useState<Project>(createProject);
   const currentProject = useRef(project);
   useEffect(() => { currentProject.current = project; }, [project]);
@@ -48,6 +79,7 @@ export default function App() {
   const [notice, setNotice] = useState('先试试演示项目，或导入文案开始创作。');
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [modelQueueActive, setModelQueueActive] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState<'text' | 'image' | 'speech' | null>(null);
   const [projectEpoch, setProjectEpoch] = useState(0);
@@ -57,17 +89,21 @@ export default function App() {
   const [productionOpen, setProductionOpen] = useState(false);
   const [reviewing, setReviewing] = useState<ProductionReviewStage | null>(null);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const [reuseCache, setReuseCache] = useState(false);
+  const [packaging, setPackaging] = useState(false);
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const [exportSnapshot, setExportSnapshot] = useState<string | null>(null);
   const currentJob = useRef<string | null>(null);
   const total = project.scenes.reduce((sum, scene) => sum + scene.duration, 0);
   const scene = project.scenes[selected] ?? project.scenes[0];
-  const ready = project.scenes.filter((item) => item.imagePath && previews[item.imagePath]).length;
+  const ready = project.scenes.filter((item) => sceneMedia(item) && previews[sceneMedia(item)!]).length;
   const exporting = progress?.state === 'running';
   const recovery = useRecovery(project, dirty);
   const refreshRecovery = recovery.refresh;
   const busy = pending || exporting || aiBusy || !recovery.ready;
   const outputStale = exportSnapshot !== null && exportSnapshot !== productionOutputSnapshot(project);
   useEffect(() => { currentJob.current = null; setExportSnapshot(null); }, [projectEpoch]);
+  useEffect(() => { generation.current.pause(); }, [projectEpoch]);
   useEffect(() => {
     if (progress && progress.state !== 'running') void refreshRecovery();
   }, [progress, refreshRecovery]);
@@ -102,10 +138,33 @@ export default function App() {
     if (project.production) update({ production: { ...project.production, activeStep: step } });
     focusProduction(step);
   }
+  function controlProduction(action: 'resume' | 'pause') {
+    if (!project.production) return;
+    if (action === 'pause') {
+      generation.current.pause();
+      void Promise.allSettled([cancellation.current.stop(), window.desktop?.stopProduction()]).then((results) => {
+        if (results.some((result) => result.status === 'rejected')) setError('停止请求未确认，请在当前工具核对并取消；未记为任务已停止。');
+      });
+    }
+    if (action === 'resume') generation.current.resume(project.production.plan.id);
+    setProject((current) => setProductionRun(current, action, crypto.randomUUID(), new Date().toISOString()));
+    setDirty(true);
+  }
+  async function queueProductionRun() {
+    if (busy || project.production?.execution?.state !== 'active' || project.production.execution.planId !== project.production.plan.id) throw new Error('当前运行不可入队，请核对计划并明确继续。');
+    if (project.production.execution.queueId) throw new Error('本次运行已有队列快照，请在队列核对状态。');
+    if (!window.desktop) throw new Error('请启动桌面客户端以加入制作队列。');
+    setPending(true); setError('');
+    try {
+      const id = await window.desktop.addRenderQueue(project, 'production', reuseCache);
+      setProject((current) => current === project && current.production?.execution ? { ...current, production: { ...current.production, execution: { ...current.production.execution, queueId: id } } } : current);
+      setDirty(true); setNotice('已将本次已审核运行加入制作队列；核对快照后仍须明确开始队列。');
+    } finally { setPending(false); setCatalogRevision((value) => value + 1); }
+  }
   function focusProduction(step: ProductionStep) {
     const selectors: Record<ProductionStep, string> = {
       rewrite: '[aria-label="AI 文案与分镜"]', storyboard: '[aria-label="AI 文案与分镜"]', images: '[aria-label="AI 分镜生图"]',
-      speech: '[aria-label="AI 按镜配音"]', captions: '[aria-label="字幕时间轴"]', export: '[aria-label="素材统一检查"]',
+      speech: project.narrationMode === 'scenes' ? '[aria-label="AI 按镜配音"]' : '[aria-label="声音与输出"]', captions: '[aria-label="字幕时间轴"]', export: '[aria-label="素材统一检查"]',
     };
     const target = document.querySelector<HTMLElement>(selectors[step]);
     if (target) { target.tabIndex = -1; target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
@@ -134,9 +193,38 @@ export default function App() {
     if (!window.desktop) { setError('当前是浏览器预览。请通过 npm run dev 启动桌面客户端，以使用文件和导出功能。'); return; }
     setPending(true);
     try { await action(window.desktop); } catch (cause) { setError(errorMessage(cause)); }
-    finally { setPending(false); }
+    finally { setPending(false); setCatalogRevision((value) => value + 1); }
   }
-  function canReplace(): boolean { return !dirty || window.confirm('当前项目尚未保存，确定替换吗？'); }
+  function canReplace(): boolean {
+    if (modelQueueActive) { setError('请先完成或结束当前生成队列项，再切换工作区。'); return false; }
+    return !dirty || window.confirm('当前项目尚未保存，确定替换吗？');
+  }
+  async function openModelItem(item: ModelQueueItem): Promise<boolean> {
+    const api = window.desktop;
+    if (!api || busy || modelQueueActive) return false;
+    if (dirty && !window.confirm('保留当前编辑到自动草稿并打开队首项目？未采用候选需要在原工具核对。')) return false;
+    setPending(true);
+    try {
+      await recovery.flush();
+      // 初次打开创建独立工作草稿。已有同版或较新草稿时，保存接口保留已有版本。
+      await api.saveDraft({ id: item.id, revision: 1, sourceFilePath: null, project: item.project });
+      const restored = await api.loadDraft(item.id);
+      recovery.switchWorkspace(null, restored.draft, true);
+      generation.current.pause();
+      setProject(restored.draft.project); setPreviews(restored.previews); setSelected(0); setProgress(null);
+      setDirty(true); setProjectEpoch(value => value + 1);
+      setNotice(`已打开队首项目「${item.project.title}」的独立草稿，请明确继续制作运行。`);
+      return true;
+    } finally { setPending(false); }
+  }
+  async function newProject() {
+    if (!canReplace()) return;
+    await desktopAction(async (api) => {
+      const next = api.getPreferences ? applyPreferences(createProject(), await api.getPreferences()) : createProject();
+      await recovery.leave(); recovery.switchWorkspace(null); setProject(next); setProjectEpoch((value) => value + 1);
+      setPreviews({}); setSelected(0); setDirty(false); setProgress(null); setNotice('已按本机媒体默认设置新建项目。');
+    });
+  }
   async function checkMedia() {
     await desktopAction(async (api) => {
       setNotice('正在只读检查素材，请等待；不会调用模型。');
@@ -149,7 +237,7 @@ export default function App() {
     await desktopAction(async (api) => {
       setNotice('正在执行导出前素材检查，请等待……');
       const workspaceId = await recovery.flush(true);
-      const job = await api.startExport(project, workspaceId, mode);
+      const job = await api.startExport(project, workspaceId, mode, reuseCache);
       if (!job) { setNotice('已取消导出确认或保存位置选择，未开始渲染。'); return; }
       if (job.report) setMediaCheck({ project, epoch: projectEpoch, report: job.report });
       if (!('jobId' in job)) {
@@ -173,6 +261,7 @@ export default function App() {
       setProject(opened.project); setPreviews(opened.previews); setSelected(0); setDirty(demo); setProgress(null);
       setProjectEpoch((value) => value + 1);
       setNotice(demo ? '已载入 9 秒本地演示：3 张插画、字幕和合成音调，可直接导出。' : `已打开：${fileName(opened.filePath)}`);
+      setCatalogRevision((value) => value + 1);
     });
   }
   async function importImages() {
@@ -220,13 +309,19 @@ export default function App() {
     [scenes[selected], scenes[target]] = [scenes[target], scenes[selected]];
     update({ scenes }); setSelected(target);
   }
-  const preview = scene.imagePath ? previews[scene.imagePath] : undefined;
+  const preview = sceneMedia(scene) ? previews[sceneMedia(scene)!] : undefined;
   const previewFrame = captionCursor.sceneId === scene.id ? Math.min(captionCursor.frame, sceneFrameCount(scene.duration) - 1) : 0;
   let previewCaption = '';
   try { previewCaption = compileSceneCaptions(scene, project.narrationMode).find((cue) => cue.startFrame <= previewFrame && previewFrame < cue.endFrame)?.text ?? ''; }
   catch { /* 无效草稿不展示可能误导的字幕，详情在时间轴面板提示。 */ }
+  let previewCaptionSvg = ''; let captionLayoutError = '';
+  if (previewCaption && project.captions) {
+    const short = project.resolution === '1080p' ? 1080 : 720; const long = project.resolution === '1080p' ? 1920 : 1280;
+    try { previewCaptionSvg = captionSvg(previewCaption, project.aspect === 'portrait' ? short : long, project.aspect === 'portrait' ? long : short, project.captionStyle); }
+    catch (cause) { captionLayoutError = errorMessage(cause); }
+  }
 
-  return <div className="app-shell">
+  return <TaskCancellationContext.Provider value={cancellation.current}><ProductionGenerationContext.Provider value={generation.current}><div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><span className="brand-mark"><Icon name="film" size={23} /></span><strong>映序<span>STORY STUDIO</span></strong></div>
       <div className="workspace-label">创作空间</div>
@@ -245,14 +340,24 @@ export default function App() {
     <div className="workspace">
       <header className="topbar"><div className="breadcrumb">创作空间 <span>/</span> 视频工作台</div><div className="topbar-right"><span className="privacy-tag"><span className="status-dot" />AI 仅在确认后发送文字</span><span className="avatar">映</span></div></header>
       <main>
-        <div className="page-heading"><div><div className="eyebrow">MAKE YOUR STORY VISIBLE</div><h1>让灵感，有画面。</h1><p>从文案到分镜，把故事变成一支视频。</p></div><div className="heading-actions"><button className="button ghost" disabled={busy} onClick={() => { if (canReplace()) void desktopAction(async () => { await recovery.leave(); recovery.switchWorkspace(null); setProject(createProject()); setProjectEpoch((value) => value + 1); setPreviews({}); setSelected(0); setDirty(false); setProgress(null); setError(''); }); }}><Icon name="plus" />新建</button><button className="button" disabled={busy} onClick={() => void desktopAction(async (api) => { const saved = await api.saveProject(project); if (saved) { await recovery.saved(saved); setDirty(false); setNotice(`项目已保存：${fileName(saved)}`); await recovery.refresh(); } })}><Icon name="save" />保存项目</button><button className="button primary" disabled={busy} onClick={() => void startExport()}><Icon name="export" />导出 MP4</button></div></div>
+        <div className="page-heading"><div><div className="eyebrow">MAKE YOUR STORY VISIBLE</div><h1>让灵感，有画面。</h1><p>从文案到分镜，把故事变成一支视频。</p></div><div className="heading-actions"><button className="button ghost" disabled={busy} onClick={() => void newProject()}><Icon name="plus" />新建</button><button className="button" disabled={busy} onClick={() => void desktopAction(async (api) => { const saved = await api.saveProject(project); if (saved) { await recovery.saved(saved); setDirty(false); setNotice(`项目已保存：${fileName(saved)}`); await recovery.refresh(); } })}><Icon name="save" />保存项目</button><button className="button primary" disabled={busy} onClick={() => void startExport()}><Icon name="export" />导出 MP4</button></div></div>
 
         {!window.desktop && <div className="browser-banner">浏览器仅预览界面；文件导入及视频导出需要桌面客户端。</div>}
-        {window.desktop && <RecoveryWorkspace key={`recovery-${projectEpoch}`} project={project} workspaceId={recovery.workspaceId} onBusyChange={setAiBusy} onRepair={() => { if (project.production) navigateProduction(productionRepairStep(project)); else focusProduction('export'); setNotice('已定位局部修复入口；先核对素材与审核，再明确发起导出，未自动续渲染。'); }} onLink={async (taskId, artifactId, sceneId) => {
+        {window.desktop && <ProjectCatalog disabled={busy} revision={catalogRevision} onBusyChange={setAiBusy} onOpen={async (id) => {
+          if (!canReplace()) return;
+          await desktopAction(async (api) => {
+            const opened = await api.openCatalogProject(id);
+            await recovery.leave(); recovery.switchWorkspace(opened.filePath);
+            setProject(opened.project); setPreviews(opened.previews); setSelected(0); setDirty(false); setProgress(null);
+            setProjectEpoch((value) => value + 1); setCatalogRevision((value) => value + 1);
+            setNotice(`已打开：${fileName(opened.filePath)}`);
+          });
+        }} />}
+        {window.desktop && <RecoveryWorkspace key={`recovery-${projectEpoch}`} project={project} workspaceId={recovery.workspaceId} onBusyChange={setAiBusy} onRepair={() => { if (project.production) navigateProduction(productionRepairStep(project)); else focusProduction('export'); setNotice('已定位局部修复入口；先核对素材与审核，再明确发起导出，未自动续渲染。'); }} onLink={async (taskId, artifactId, sceneId, cacheSize) => {
           await desktopAction(async (api) => {
             const target = project.scenes.find((item) => item.id === sceneId);
             if (!target) throw new Error('目标分镜已删除，未关联。');
-            const prepared = await api.prepareArtifact(taskId, artifactId, target);
+            const prepared = cacheSize ? await api.prepareCachedArtifact(taskId, artifactId, project, sceneId, cacheSize) : await api.prepareArtifact(taskId, artifactId, target);
             if (prepared.kind === 'image') {
               update({ scenes: project.scenes.map((item) => item.id === sceneId ? selectSceneImage(item, prepared.candidate) : item) });
               setPreviews((old) => ({ ...old, [prepared.candidate.path]: prepared.candidate.preview }));
@@ -272,7 +377,8 @@ export default function App() {
           onDiscard={async (draft) => { await desktopAction(async (api) => { await api.dismissDraft(draft.id, draft.revision); await recovery.refresh(); }); }} />}
         <div className="pipeline"><div className="pipeline-step current"><b>01</b><span>文案与分镜</span></div><Icon name="arrow" size={15} /><div className={`pipeline-step ${ready ? 'current' : ''}`}><b>02</b><span>画面与声音</span></div><Icon name="arrow" size={15} /><div className={`pipeline-step ${progress?.state === 'done' && !outputStale ? 'current' : ''}`}><b>03</b><span>合成与导出</span></div><span className="pipeline-note">本地编辑 · 无需登录</span></div>
 
-        <ProductionWorkspace project={project} disabled={busy} reviewing={reviewing} onSetup={() => setProductionOpen(true)} onNavigate={navigateProduction} onReview={(stage) => void approveProduction(stage)} onExport={() => void startExport('production')} />
+        <ProductionWorkspace key={`production-${projectEpoch}`} project={project} disabled={busy} reviewing={reviewing} onSetup={() => setProductionOpen(true)} onNavigate={navigateProduction} onReview={(stage) => void approveProduction(stage)} onExport={() => void startExport('production')} onRun={controlProduction} onQueue={queueProductionRun} />
+        {window.desktop && <ModelQueueWorkspace project={project} workspaceId={recovery.workspaceId} disabled={busy} open={openModelItem} checkpoint={() => recovery.flush(true)} onActive={setModelQueueActive} />}
 
         <div className="editor-grid">
           <section className="editor-column">
@@ -291,6 +397,12 @@ export default function App() {
                 update({ narrationMode: 'scenes', scenes: project.scenes.map((item) => item.id === sceneId ? adoptSceneSpeech(item, clip) : item) });
                 setProgress(null);
               }} />
+            <AudioEditor key={`audio-${projectEpoch}`} project={project} disabled={busy} onChange={update} onBusyChange={setAiBusy} />
+            <PreferencesWorkspace disabled={busy} onBusyChange={setAiBusy} />
+            <BrandingWorkspace key={`branding-${projectEpoch}`} project={project} selected={selected} disabled={busy} onBusyChange={setAiBusy} onChange={update} onInsert={(image, placement, duration) => {
+              const next = insertTitleCard(project, image, placement, duration);
+              update({ scenes: next.scenes }); setPreviews((old) => ({ ...old, [image.path]: image.preview })); setSelected(placement === 'intro' ? 0 : next.scenes.length - 1); setProgress(null);
+            }} />
             <ImageWorkspace key={`image-${projectEpoch}`} project={project} selected={selected} disabled={busy} settingsRevision={settingsRevision} onOpenSettings={() => setSettingsOpen('image')} onBusyChange={setAiBusy} onBeforeTask={() => recovery.flush(true)}
               onUse={(sceneId, version, imagePreview) => {
                 update({ scenes: project.scenes.map((item) => item.id === sceneId ? selectSceneImage(item, version) : item) });
@@ -298,19 +410,47 @@ export default function App() {
                 setProgress(null);
               }} />
             {sceneBackup?.epoch === projectEpoch && <div className="ai-actions"><button className="button small" disabled={busy} onClick={undoSceneReplacement}>撤销最近一次分镜替换</button><span className="field-help">仅保留本次会话的上一次替换快照，不随项目保存。</span></div>}
-            <section className="panel storyboard-panel"><div className="panel-heading"><h2><span className="section-number">02</span>分镜工作台 <span className="count">{project.scenes.length}</span></h2><button className="text-button" disabled={busy} onClick={() => void importImages()}><Icon name="image" size={15} />批量导入图片</button></div><div className="storyboard-help">选择分镜编辑内容。批量导入时，从当前分镜起按选择顺序填充图片。</div><div className="scene-list">{project.scenes.map((item, index) => <button key={item.id} disabled={busy} className={`scene-card ${selected === index ? 'is-selected' : ''}`} onClick={() => setSelected(index)}><div className="scene-thumbnail">{item.imagePath && previews[item.imagePath] ? <img src={previews[item.imagePath]} alt={`分镜 ${index + 1}`} /> : <Icon name="image" size={22} />}<span>{String(index + 1).padStart(2, '0')}</span></div><div className="scene-summary"><div><strong>分镜 {String(index + 1).padStart(2, '0')}</strong><span>{Number(item.duration.toFixed(3))}s</span></div><p>{item.text || '添加这个画面的字幕或解说'}</p><small>{item.imagePath ? previews[item.imagePath] ? fileName(item.imagePath) : '素材缺失，请重新导入' : '等待导入画面'}</small></div><span className={`scene-status ${item.imagePath && previews[item.imagePath] ? 'complete' : ''}`}>{item.imagePath && previews[item.imagePath] ? <Icon name="check" size={14} /> : '待补充'}</span></button>)}</div><button className="add-scene" disabled={busy || project.scenes.length >= 100} onClick={addScene}><Icon name="plus" size={16} />添加分镜</button></section>
+            <section className="panel storyboard-panel"><div className="panel-heading"><h2><span className="section-number">02</span>分镜工作台 <span className="count">{project.scenes.length}</span></h2><button className="text-button" disabled={busy} onClick={() => void importImages()}><Icon name="image" size={15} />批量导入图片</button></div><div className="storyboard-help">选择分镜编辑内容。批量导入时，从当前分镜起按选择顺序填充图片。</div><div className="scene-list">{project.scenes.map((item, index) => <SceneCard key={item.id} scene={item} index={index} preview={previews[sceneMedia(item) ?? '']} selected={selected === index} disabled={busy} onSelect={() => setSelected(index)} />)}</div><button className="add-scene" disabled={busy || project.scenes.length >= 100} onClick={addScene}><Icon name="plus" size={16} />添加分镜</button></section>
           </section>
 
-          <aside className="preview-column"><section className="panel preview-panel"><div className="panel-heading"><h2>画面预览</h2><span className="tag">{project.aspect === 'portrait' ? '9:16' : '16:9'}</span></div><div className={`preview-stage ${project.aspect}`}><div className="preview-frame">{preview ? <img src={preview} alt="当前分镜预览" /> : <div className="empty-preview"><span><Icon name="image" size={32} /></span><strong>故事的第一帧</strong><p>导入图片，让画面在这里出现</p><button className="button small" disabled={busy} onClick={() => void importImages()}>选择图片</button></div>}{project.captions && preview && previewCaption && <div className="preview-caption">{previewCaption}</div>}<span className="preview-label">分镜预览 · 非成片</span></div></div><div className="preview-footer"><span><Icon name="film" size={14} />分镜 {selected + 1} / {project.scenes.length}</span><span>{scene.duration.toFixed(1)}s</span></div><label className="caption-preview-control">字幕预览游标 · 第 {previewFrame} 帧 · {(previewFrame / 30).toFixed(3)} 秒<input aria-label="字幕预览帧" type="range" min={0} max={sceneFrameCount(scene.duration) - 1} step={1} value={previewFrame} onChange={(event) => setCaptionCursor({ sceneId: scene.id, frame: Number(event.target.value) })} /></label></section>
+          <aside className="preview-column"><section className="panel preview-panel"><div className="panel-heading"><h2>画面预览</h2><span className="tag">{project.aspect === 'portrait' ? '9:16' : '16:9'}</span></div><div className={`preview-stage ${project.aspect}`}><div className="preview-frame">{preview ? <ScenePicture preview={preview} scene={scene} frame={previewFrame} /> : <div className="empty-preview"><span><Icon name="image" size={32} /></span><strong>故事的第一帧</strong><p>导入图片，让画面在这里出现</p><button className="button small" disabled={busy} onClick={() => void importImages()}>选择图片</button></div>}{preview && previewCaptionSvg && <img style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(previewCaptionSvg)}`} alt="字幕静态样式预览" />}<span className="preview-label">分镜预览 · 非成片</span></div></div><div className="preview-footer"><span><Icon name="film" size={14} />分镜 {selected + 1} / {project.scenes.length}</span><span>{scene.duration.toFixed(1)}s</span></div><label className="caption-preview-control">字幕／运镜预览游标 · 第 {previewFrame} 帧 · {(previewFrame / 30).toFixed(3)} 秒<input aria-label="字幕预览帧" type="range" min={0} max={sceneFrameCount(scene.duration) - 1} step={1} value={previewFrame} onChange={(event) => setCaptionCursor({ sceneId: scene.id, frame: Number(event.target.value) })} /></label></section>
 
           <CaptionWorkspace key={`${projectEpoch}-${scene.id}`} scene={scene} mode={project.narrationMode} disabled={busy} onChange={(subtitleTimeline) => updateScene({ subtitleTimeline })} />
+          <CaptionStyleEditor value={project.captionStyle} disabled={busy} onChange={(captionStyle) => update({ captionStyle })} />
+          <CameraEditor scene={scene} disabled={busy} onChange={(camera) => updateScene({ camera })} />
+          <VideoClipEditor scene={scene} disabled={busy} onBusyChange={setAiBusy} onChange={updateScene} onImport={(file) => {
+            setPreviews((old) => ({ ...old, [file.path]: file.preview })); updateScene({ video: { path: file.path, start: 0, volume: 0 }, duration: Math.min(60, Math.floor(file.duration * 30) / 30), motion: 'still', camera: undefined });
+          }} />
+          <VisualLibraryWorkspace key={projectEpoch} project={project} scene={scene} disabled={busy} onChange={update} onScene={updateScene} onBusyChange={setAiBusy} />
+          {captionLayoutError && <p className="ai-error" role="alert">{captionLayoutError}</p>}
+          <SubtitleFiles project={project} disabled={busy} onBusyChange={setAiBusy} onApply={(imported) => update({ scenes: imported.scenes })} onExportAss={() => void desktopAction(async (api) => {
+            const workspaceId = await recovery.flush(true); const saved = await api.exportSubtitles(project, workspaceId, 'ass'); if (saved) setNotice(`字幕已导出：${fileName(saved)}`);
+          })} />
+          <section className="panel ai-workspace" aria-label="项目素材迁移"><div className="panel-heading"><h2>项目素材迁移</h2></div><div className="ai-workspace-content">
+            <p className="field-help">将当前图片、历史图片版本、已采用配音、全片音轨及角色参考图复制到独立目录，逐文件核验 SHA-256。缺失引用会拒绝打包；最多 2500 文件／2 GiB。保留原项目和媒体，任务记录、未采用候选及缓存不打包。复制整个目录后，用「打开本地项目」选择包内 JSON；路径变化会使旧制作审核或计划过期，请重新确认。历史审核快照可能保留原路径文字。</p>
+            <button className="button small" disabled={busy} onClick={() => { void desktopAction(async (api) => {
+              if (!api.packageProject) throw new Error('请启动包含项目打包功能的新桌面入口。'); setPackaging(true);
+              try { await recovery.flush(true); const file = await api.packageProject(project); setNotice(file ? `项目包已核验并保存：${file}` : '已取消项目包目标选择。'); }
+              finally { setPackaging(false); }
+            }); }}>打包项目与引用素材</button>
+            {packaging && <><p role="status">正在复制并核验引用素材，请等待……</p><button className="button" onClick={() => void window.desktop?.cancelProjectPackage().catch(() => setError('取消尚未确认，请等待打包结果。'))}>取消项目打包</button></>}
+          </div></section>
           <section className="panel detail-panel"><div className="panel-heading"><h2>分镜设置</h2><div className="mini-actions"><button disabled={busy || selected === 0} onClick={() => moveScene(-1)} aria-label="上移分镜">↑</button><button disabled={busy || selected === project.scenes.length - 1} onClick={() => moveScene(1)} aria-label="下移分镜">↓</button><button className="delete-button" disabled={busy || project.scenes.length === 1} onClick={() => { update({ scenes: project.scenes.filter((_, index) => index !== selected) }); setSelected(Math.max(0, selected - 1)); }}>删除</button></div></div><fieldset disabled={busy}><label>配音稿／旧模式整镜字幕<textarea aria-label="当前分镜字幕" maxLength={180} value={scene.text} onChange={(event) => updateScene({ text: event.target.value })} /></label>
             <div className="scene-prompt-fields"><label>画面描述<textarea aria-label="当前分镜画面描述" maxLength={2000} value={scene.description ?? ''} onChange={(event) => updateScene({ description: event.target.value })} /></label><label>绘图提示词<textarea aria-label="当前分镜绘图提示词" maxLength={2000} value={scene.prompt} onChange={(event) => updateScene({ prompt: event.target.value })} /></label></div>
-            <div className="form-row"><label>时长（秒）<input type="number" min={1} max={60} step={0.001} value={Number(scene.duration.toFixed(3))} onChange={(event) => { const value = event.target.valueAsNumber; if (Number.isFinite(value)) updateScene({ duration: Math.min(60, Math.max(1, value)) }); }} /></label><label>画面运镜<select value={scene.motion} onChange={(event) => updateScene({ motion: event.target.value as Scene['motion'] })}><option value="zoom">缓慢推进</option><option value="still">静态画面</option></select></label></div><button className="button full-width" onClick={() => void importImages()}><Icon name="image" size={15} />{scene.imagePath ? '替换当前图片' : '导入分镜图片'}</button></fieldset></section></aside>
+            <div className="form-row"><label>时长（秒）<input type="number" min={1} max={60} step={0.001} value={Number(scene.duration.toFixed(3))} onChange={(event) => { const value = event.target.valueAsNumber; if (Number.isFinite(value)) updateScene({ duration: Math.min(60, Math.max(1, value)) }); }} /></label><label>画面运镜<select aria-label="画面运镜" value={scene.motion} onChange={(event) => updateScene({ motion: event.target.value as Scene['motion'] })}><option value="zoom">缓慢推进</option><option value="still">静态画面</option></select></label></div><button className="button full-width" onClick={() => void importImages()}><Icon name="image" size={15} />{scene.imagePath ? '替换当前图片' : '导入分镜图片'}</button></fieldset></section></aside>
         </div>
 
         <MediaWorkspace report={mediaCheck?.epoch === projectEpoch ? mediaCheck.report : null} stale={mediaCheck?.epoch === projectEpoch && mediaCheck.project !== project} disabled={busy || !window.desktop} onCheck={() => void checkMedia()} onSelect={(sceneId) => { const index = project.scenes.findIndex((item) => item.id === sceneId); if (index >= 0) { setSelected(index); document.querySelector('.detail-panel')?.scrollIntoView({ block: 'center' }); } }} />
-        <section className="panel production-panel">
+        <DraftPreview key={`preview-${projectEpoch}`} project={project} reuseCache={reuseCache} disabled={busy} onBusyChange={setAiBusy} />
+        <RenderQueueWorkspace project={project} disabled={busy} reuseCache={reuseCache} onBusyChange={setAiBusy} />
+        <LocalASRWorkspace key={`asr-${projectEpoch}`} project={project} disabled={busy} onBusyChange={setAiBusy} onAdopt={(next) => update(next)} />
+        <ForcedAlignmentWorkspace key={`alignment-${projectEpoch}`} project={project} disabled={busy} onBusyChange={setAiBusy} onAdopt={(next) => update(next)} />
+        <MusicVideoWorkspace project={project} disabled={busy} onBusyChange={setAiBusy} onAdopt={(next) => { update(next); setSelected(0); setNotice('已采用 LRC 时间戳分镜，请补齐画面并用整片低清预览核对歌词与音乐。'); }} />
+        <HTMLAnimationWorkspace key={`html-${projectEpoch}-${project.aspect}`} aspect={project.aspect} disabled={busy || project.scenes.length >= 100} onBusyChange={setAiBusy} onAdopt={(file) => {
+          setPreviews((old) => ({ ...old, [file.path]: file.preview }));
+          update({ scenes: [...project.scenes, { id: crypto.randomUUID(), text: '', prompt: '', description: '本地 HTML 固定模板动画', imagePath: null, duration: file.duration, motion: 'still', video: { path: file.path, start: 0, volume: 0 } }] }); setSelected(project.scenes.length);
+        }} />
+        <section className="panel production-panel" aria-label="声音与输出">
           <div className="panel-heading"><h2><span className="section-number">03</span>声音与输出</h2><span className="muted">H.264 / AAC · 30 FPS</span></div>
           <fieldset className="production-controls" disabled={busy}>
             <div className="audio-settings">
@@ -318,19 +458,22 @@ export default function App() {
               <div className="audio-field"><span className="audio-icon"><Icon name="music" /></span><div><strong>背景音乐</strong><span title={project.bgmPath ?? ''}>{fileName(project.bgmPath)}</span></div><button className="text-button" onClick={() => void desktopAction(async (api) => { const audio = await api.importAudio(); if (audio) update({ bgmPath: audio }); })}>导入</button>{project.bgmPath && <button className="clear-button" aria-label="移除背景音乐" onClick={() => update({ bgmPath: null })}>×</button>}</div>
               <label className="volume-control">音乐音量<input aria-label="背景音乐音量" type="range" min="0" max="1" step="0.01" value={project.bgmVolume} onChange={(event) => update({ bgmVolume: Number(event.target.value) })} /><span>{Math.round(project.bgmVolume * 100)}%</span></label>
             </div>
-            <div className="output-settings"><div className="form-row"><label>画面比例<select value={project.aspect} onChange={(event) => update({ aspect: event.target.value as Project['aspect'] })}><option value="portrait">9:16 竖屏</option><option value="landscape">16:9 横屏</option></select></label><label>输出分辨率<select value={project.resolution} onChange={(event) => update({ resolution: event.target.value as Project['resolution'] })}><option value="720p">720p · 更快</option><option value="1080p">1080p · 高清</option></select></label></div><div className="form-row"><label>转场<select value={project.transition} onChange={(event) => update({ transition: event.target.value as Project['transition'] })}><option value="fade">淡入淡出</option><option value="cut">直接切换</option></select></label><label className="checkbox-label"><input type="checkbox" checked={project.captions} onChange={(event) => update({ captions: event.target.checked })} />烧录字幕</label></div></div>
+            <div className="output-settings"><div className="form-row"><label>画面比例<select aria-label="画面比例" value={project.aspect} onChange={(event) => update({ aspect: event.target.value as Project['aspect'] })}><option value="portrait">9:16 竖屏</option><option value="landscape">16:9 横屏</option></select></label><label>输出分辨率<select aria-label="输出分辨率" value={project.resolution} onChange={(event) => update({ resolution: event.target.value as Project['resolution'] })}><option value="720p">720p · 更快</option><option value="1080p">1080p · 高清</option></select></label></div><div className="form-row"><label>转场<select aria-label="转场" value={project.transition} onChange={(event) => update({ transition: event.target.value as Project['transition'] })}><option value="fade">淡入淡出</option><option value="cut">直接切换</option><option value="dissolve">尾帧叠化 · 保持时间轴</option></select></label><label className="checkbox-label"><input type="checkbox" checked={project.captions} onChange={(event) => update({ captions: event.target.checked })} />烧录字幕</label></div></div>
           </fieldset>
+          <label><input type="checkbox" checked={reuseCache} disabled={busy} onChange={(event) => setReuseCache(event.target.checked)} />保留并复用有效镜头缓存</label>
+          <p className="field-help">开启后保留完整镜头，下次明确导出时校验并复用；修改的镜头重新渲染，音轨重新合成。缓存最多 2 GiB／1024 个文件，空间不足时跳过保存；不会自动续跑或删除历史文件。</p>
           <div className="ai-actions"><button className="button small" disabled={busy} onClick={() => void desktopAction(async (api) => { const workspaceId = await recovery.flush(true); const saved = await api.exportSubtitles(project, workspaceId); if (saved) setNotice(`字幕已导出：${fileName(saved)}`); })}>导出 SRT 字幕</button>{project.production && <button className="text-button" disabled={busy} onClick={() => void startExport('manual')}>手动导出 MP4（跳过制作审核）</button>}</div>
           <p className="audio-note">{project.narrationMode === 'scenes' ? '当前按镜配音：不使用全片配音引用，缺配音镜头静音；镜头短于配音或配音文字过期将阻止导出。' : '当前全片配音：从片头播放，过短补静音，过长截断；已采用按镜配音不参与导出。'}可在「AI 按镜配音」面板切换模式。背景音乐循环。字幕支持手动时间轴；估算不是语音对齐。关闭烧录不影响独立 SRT 导出，SRT 始终校验时间轴。</p>
         </section>
 
         {error && <div className="error-box" role="alert"><strong>操作未完成</strong><pre>{error}</pre><button className="text-button" onClick={() => setError('')}>关闭提示</button></div>}
         {progress && <section className={`export-status ${progress.state}`} aria-live="polite"><div><strong>{progress.state === 'running' ? `正在导出 ${progress.percent}%` : progress.state === 'done' ? outputStale ? '历史视频已导出，当前编辑已改变' : '视频已准备就绪' : progress.state === 'cancelled' ? '导出已取消' : '导出失败'}</strong><span>{progress.message.split('\n')[0]}</span>{progress.state !== 'running' && progress.state !== 'done' && <button className="text-button" disabled={busy} onClick={() => project.production ? navigateProduction(productionRepairStep(project)) : focusProduction('export')}>定位局部修复／重新预检</button>}</div><progress value={progress.percent} max={100} />{exporting && <button className="button small" onClick={() => void desktopAction(async (api) => api.cancelExport())}>取消导出</button>}{progress.state === 'done' && progress.outputPath && <button className="button small" onClick={() => void desktopAction(async (api) => api.revealOutput(progress.outputPath!))}>在 Finder 中查看</button>}</section>}
+        {progress?.state === 'done' && progress.outputPath && <VideoPlayer source={progress.outputPath} stale={outputStale} />}
         <div className="bottom-bar"><span className="notice" role="status">{notice}</span><button className="text-button" disabled={busy} onClick={() => void loadProject(true)}>载入演示项目<Icon name="arrow" size={14} /></button></div>
       </main>
       <footer className="statusbar"><span><span className="status-dot" />本地渲染引擎</span><span>{ready}/{project.scenes.length} 个画面就绪 <i>·</i> 总时长 {total.toFixed(1)}s <i>·</i> {project.resolution}</span></footer>
     </div>
     {settingsOpen && <ModelSettings kind={settingsOpen} onClose={() => setSettingsOpen(null)} onSaved={() => setSettingsRevision((value) => value + 1)} onBusyChange={setAiBusy} />}
     {productionOpen && <ProductionSetup project={project} onClose={() => setProductionOpen(false)} onConfirm={confirmProduction} />}
-  </div>;
+  </div></ProductionGenerationContext.Provider></TaskCancellationContext.Provider>;
 }
