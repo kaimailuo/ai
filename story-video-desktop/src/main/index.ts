@@ -4,11 +4,12 @@ import { open, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
-import { projectSchema, sceneSchema, type ExportProgress, type ImportedImage } from '../shared/project';
+import { projectSchema, sceneSchema, videoPreviewKey, type ExportProgress, type ImportedImage } from '../shared/project';
 import { assertMedia, AUDIO_EXTENSIONS, exportVideo, ExportCancelled, IMAGE_EXTENSIONS } from './exporter';
 import { createDemo } from './demo';
-import { aiRequestSchema, textRecoveryRequestSchema, type AIOutcome } from '../shared/ai';
-import { AISettingsStore } from './ai/settings-store';
+import { savePastedImage } from './album-paste';
+import { aiModelKindSchema, aiProfileMutationSchema, aiRequestSchema, textRecoveryRequestSchema, type AIOutcome } from '../shared/ai';
+import { AISettingsStore, ProfileChangedError } from './ai/settings-store';
 import { AIRequestError, requestAI } from './ai/client';
 import { imageRequestSchema, imageSizes, type ImageOutcome } from '../shared/images';
 import { generateImageBatch } from './ai/image-client';
@@ -20,8 +21,13 @@ import { projectSrt } from '../shared/captions';
 import { importSubtitleText, projectAss } from '../shared/subtitle-files';
 import { readVisualLibrary, writeVisualLibrary } from './visual-library-files';
 import { visualLibrarySchema } from '../shared/visual-library';
+import { readScenePlan, writeScenePlan } from './scene-plan-files';
+import { writeMarkdown } from './manuscript-file';
+import { checkMarkdown } from '../shared/manuscript-file';
+import { parseScenePlanFile } from '../shared/scene-plan';
 import { packageProject, readProjectFile, saveProjectFile } from './project-package';
 import { ProjectCatalog } from './project-catalog';
+import { scanProjectDirectory } from './project-catalog-scan';
 import { renderAudioPreview } from './audio/preview';
 import { PreferencesStore, readPreferences } from './preferences';
 import { preferencesSchema } from '../shared/preferences';
@@ -30,14 +36,18 @@ import { renderDraftPreview } from './draft-preview';
 import { RecoveryStore, atomicJson, DuplicateRequestError } from './recovery-store';
 import { assertCachedGeneration, generationParameters } from './generation-parameters';
 import { diagnosticReport } from './diagnostics';
+import { localDiagnosticSnapshot } from './local-diagnostics';
 import { resourceSummary, queueAdmission } from './resources';
-import { RenderQueue } from './render-queue';
+import { isScheduledRenderDue, RenderQueue } from './render-queue';
 import { queueOutput, queueRenderer } from './queue-render';
 import { inspectVideo } from './video-clips';
+import { videoClipSchema } from '../shared/video-clip';
 import { renderHtmlAnimation } from './html-animation';
 import { htmlAnimationSchema } from '../shared/html-animation';
-import { runLocalASR } from './local-asr';
+import { inspectLocalASRFiles, runLocalASR, scanLocalASRDirectory } from './local-asr';
 import { localASRSchema } from '../shared/local-asr';
+import { LocalASRSettingsStore } from './local-asr-settings';
+import { localASRSettingsSchema } from '../shared/local-asr-settings';
 import { forcedAlignmentSchema } from '../shared/forced-alignment';
 import { runForcedAlignment } from './forced-alignment';
 import { readLyricsFile } from './lyrics-file';
@@ -48,6 +58,17 @@ import { checkProjectMedia } from './media-check';
 import { runProductionReviewTask } from './production-review';
 import { prepareProductionExport } from './production-export';
 import { exportModeSchema, type ProductionExportContext } from '../shared/production';
+import { FileCliService } from './file-cli';
+import { exportBookSelectionXlsx } from './book-selection-export';
+import { bookSelectionSchema } from '../shared/book-selection';
+import { localMigrationSchema } from '../shared/local-migration';
+import { readLocalMigration, writeLocalMigration } from './local-migration-files';
+import { copyVoiceAudio, scanVoiceLabDirectory } from './voice-lab-files';
+import { generateVoiceLabPreview } from './voice-lab-preview';
+import { encodeVoiceLabPreviewMp3 } from './voice-lab-mp3';
+import { voiceLabPreviewRequestSchema } from '../shared/voice-lab';
+import { writePlaygroundAsset, writePlaygroundAssets } from './playground-assets';
+import { playgroundAssetKindSchema, playgroundJobSchema, playgroundJobsSchema } from '../shared/playground';
 
 let window: BrowserWindow | null = null;
 let active: { id: string; controller: AbortController } | null = null;
@@ -61,6 +82,7 @@ let draftPreviewController: AbortController | null = null;
 let htmlController: AbortController | null = null;
 let asrController: AbortController | null = null;
 const asrGrants = { engine: new Set<string>(), model: new Set<string>() };
+const asrScanGrants = { engine: new Set<string>(), model: new Set<string>() };
 const alignmentGrants = { engine: new Set<string>(), dictionary: new Set<string>(), model: new Set<string>() };
 const draftPreviewDirectories = new Map<string, string>();
 let closeAfterTask = false;
@@ -76,7 +98,11 @@ let closeSaved = false;
 const videoPreviews = new VideoPreviewStore();
 let catalog: ProjectCatalog | undefined;
 let preferences: PreferencesStore | undefined;
+let localASRSettings: LocalASRSettingsStore | undefined;
 let queue: RenderQueue | undefined;
+let renderQueueScheduler: NodeJS.Timeout | undefined;
+let scheduledQueueStarting = false;
+let fileCli: FileCliService | undefined;
 protocol.registerSchemesAsPrivileged([{ scheme: 'yingxu-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } }]);
 
 function recoveryStore(): RecoveryStore {
@@ -87,12 +113,36 @@ function recoveryStore(): RecoveryStore {
 }
 function projectCatalog(): ProjectCatalog { return catalog ??= new ProjectCatalog(app.getPath('userData')); }
 function preferencesStore(): PreferencesStore { return preferences ??= new PreferencesStore(app.getPath('userData')); }
+function localASRSettingsStore(): LocalASRSettingsStore { return localASRSettings ??= new LocalASRSettingsStore(app.getPath('userData')); }
 function queueDirectory() { return path.join(app.getPath('userData'), 'render-queue-v1'); }
 function renderQueue(): RenderQueue {
-  return queue ??= new RenderQueue(queueDirectory(), queueRenderer(queueDirectory(), recoveryStore()), (overview) => {
+  queue ??= new RenderQueue(queueDirectory(), queueRenderer(queueDirectory(), recoveryStore()), (overview) => {
     if (window && !window.isDestroyed()) window.webContents.send('queue:progress', overview);
   }, (projects) => queueAdmission(queueDirectory(), projects));
+  ensureRenderQueueScheduler();
+  return queue;
 }
+function ensureRenderQueueScheduler(): void {
+  if (renderQueueScheduler) return;
+  renderQueueScheduler = setInterval(() => { void attemptScheduledRenderQueue(); }, 1000);
+  renderQueueScheduler.unref?.();
+}
+async function attemptScheduledRenderQueue(): Promise<void> {
+  if (scheduledQueueStarting || active || activeAI || exportDialogOpen) return;
+  const current = renderQueue();
+  try { await current.recover(); } catch { return; }
+  const overview = await current.overview().catch(() => null);
+  if (!overview || overview.running || overview.lock !== 'free') return;
+  const now = Date.now();
+  if (!overview.items.some((item) => isScheduledRenderDue(item, now))) return;
+  if (scheduledQueueStarting || active || activeAI || exportDialogOpen || closeCheckpoint || !window) return;
+  scheduledQueueStarting = true;
+  const controller = new AbortController(); exportDialogOpen = true; mediaCheckController = controller;
+  try { await current.run(controller.signal, 1, true); }
+  catch { /* 队列项目自身记录失败；调度器不把原始错误透出到未绑定的后台回调。 */ }
+  finally { exportDialogOpen = false; mediaCheckController = null; scheduledQueueStarting = false; finishClosing(); }
+}
+function fileCliService(): FileCliService { return fileCli ??= new FileCliService(path.join(app.getPath('userData'), 'file-cli-v1')); }
 
 async function openProjectData(filePath: string, signal: AbortSignal) {
   const project = await readProjectFile(filePath, signal); const previews: Record<string, string> = {};
@@ -101,8 +151,8 @@ async function openProjectData(filePath: string, signal: AbortSignal) {
     if (scene.imagePath && !previews[scene.imagePath]) {
       try { previews[scene.imagePath] = await thumbnail(scene.imagePath); } catch { /* 允许普通项目缺图后重新关联，包文件已单独核验。 */ }
     }
-    if (scene.video && !previews[scene.video.path]) {
-      try { previews[scene.video.path] = (await inspectVideo(scene.video.path, { start: scene.video.start, signal, thumbnail: true })).preview!; } catch { /* 保留缺失素材后重新关联。 */ }
+    if (scene.video && !previews[videoPreviewKey(scene.video)]) {
+      try { previews[videoPreviewKey(scene.video)] = (await inspectVideo(scene.video.path, { start: scene.video.start, signal, thumbnail: true })).preview!; } catch { /* 保留缺失素材后重新关联。 */ }
     }
   }
   await projectCatalog().remember(filePath, project);
@@ -189,6 +239,31 @@ function registerIPC(): void {
       const file = choice.canceled ? undefined : choice.filePaths[0]; if (!file) return null; asrGrants[kind].add(file); return file;
     } finally { exportDialogOpen = false; finishClosing(); }
   });
+  ipcMain.handle('asr:scan-directory', async (event) => {
+    const owner = assertSender(event); if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    exportDialogOpen = true;
+    try {
+      const choice = await dialog.showOpenDialog(owner, { title: '扫描本地 whisper-cli 与 GGML 模型目录', properties: ['openDirectory'] });
+      if (choice.canceled || !choice.filePaths[0]) return null;
+      asrScanGrants.engine.clear(); asrScanGrants.model.clear();
+      const result = await scanLocalASRDirectory(choice.filePaths[0]);
+      for (const candidate of result.candidates) asrScanGrants[candidate.kind].add(candidate.path);
+      return result;
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('asr:authorize-scan', (event, rawKind: unknown, rawPath: unknown) => {
+    assertSender(event);
+    const kind = z.enum(['engine', 'model']).parse(rawKind); const file = z.string().min(1).max(4096).parse(rawPath);
+    if (!asrScanGrants[kind].has(file)) throw new Error('请先从本次原生目录扫描结果中选择文件。');
+    asrGrants[kind].add(file); return file;
+  });
+  ipcMain.handle('asr:settings:get', (event) => { assertSender(event); return localASRSettingsStore().get(); });
+  ipcMain.handle('asr:settings:save', async (event, raw: unknown) => { assertSender(event); const settings = localASRSettingsSchema.parse(raw); await localASRSettingsStore().save(settings); return settings; });
+  ipcMain.handle('asr:inspect', async (event, raw: unknown) => {
+    assertSender(event);
+    const input = z.object({ engine: z.string().max(4096), model: z.string().max(4096) }).strict().parse(raw);
+    return inspectLocalASRFiles(input);
+  });
   ipcMain.handle('asr:recognize', async (event, raw: unknown) => {
     const owner = assertSender(event); if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
     const request = localASRSchema.parse(raw);
@@ -209,6 +284,19 @@ function registerIPC(): void {
     finally { htmlController = null; mediaCheckController = null; exportDialogOpen = false; finishClosing(); }
   });
   ipcMain.handle('html:cancel', (event) => { assertSender(event); htmlController?.abort(); });
+  ipcMain.handle('video:preview-clip', async (event, raw: unknown) => {
+    assertSender(event);
+    const clip = videoClipSchema.parse(raw);
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    event.sender.once('destroyed', cancel);
+    try {
+      const result = await inspectVideo(clip.path, { start: clip.start, thumbnail: true, signal: controller.signal });
+      return result.preview!;
+    } finally {
+      event.sender.off('destroyed', cancel);
+    }
+  });
   ipcMain.handle('video:import', async (event) => {
     const owner = assertSender(event); if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
     const controller = new AbortController(); mediaCheckController = controller; exportDialogOpen = true;
@@ -233,6 +321,14 @@ function registerIPC(): void {
   });
   ipcMain.handle('queue:cancel', async (event, raw: unknown) => { assertSender(event); await renderQueue().cancel(z.string().uuid().parse(raw)); });
   ipcMain.handle('queue:priority', async (event, raw: unknown, priority: unknown) => { assertSender(event); await renderQueue().setPriority(z.string().uuid().parse(raw), z.number().int().min(0).max(2).parse(priority)); });
+  ipcMain.handle('queue:output', async (event, id: unknown, previous: unknown, next: unknown) => {
+    assertSender(event);
+    await renderQueue().setOutput(z.string().uuid().parse(id), previous, next);
+  });
+  ipcMain.handle('queue:schedule', async (event, raw: unknown, scheduledAt: unknown) => {
+    assertSender(event);
+    await renderQueue().setSchedule(z.string().uuid().parse(raw), scheduledAt === null ? null : z.string().datetime().parse(scheduledAt));
+  });
   ipcMain.handle('queue:forget', async (event, raw: unknown) => { assertSender(event); await renderQueue().forget(z.string().uuid().parse(raw)); });
   ipcMain.handle('queue:release-lock', async (event) => { assertSender(event); await renderQueue().releaseAbandonedLock(); });
   ipcMain.handle('queue:preview', async (event, raw: unknown) => {
@@ -307,6 +403,24 @@ function registerIPC(): void {
       await atomicJson(selection.filePath, data); return selection.filePath;
     } finally { exportDialogOpen = false; finishClosing(); }
   });
+  ipcMain.handle('local-migration:import', async (event) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    exportDialogOpen = true;
+    try {
+      const selection = await dialog.showOpenDialog(owner, { title: '预览本地配置迁移包', properties: ['openFile'], filters: [{ name: '映序配置迁移 JSON', extensions: ['json'] }] });
+      return selection.canceled || !selection.filePaths[0] ? null : await readLocalMigration(selection.filePaths[0]);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('local-migration:export', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const bundle = localMigrationSchema.parse(raw); exportDialogOpen = true;
+    try {
+      const selection = await dialog.showSaveDialog(owner, { title: '导出本地配置迁移包（不含凭据与项目媒体）', defaultPath: '映序-本地配置迁移.json', filters: [{ name: '映序配置迁移 JSON', extensions: ['json'] }] });
+      return selection.canceled || !selection.filePath ? null : await writeLocalMigration(selection.filePath, bundle);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
   ipcMain.handle('audio:preview', async (event, raw: unknown) => {
     assertSender(event);
     if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
@@ -344,6 +458,17 @@ function registerIPC(): void {
     finally { exportDialogOpen = false; mediaCheckController = null; finishClosing(); }
   });
   ipcMain.handle('recovery:get', (event) => { assertSender(event); return recoveryStore().overview(); });
+  ipcMain.handle('recovery:diagnostic-checks', async (event) => {
+    assertSender(event);
+    const overview = await recoveryStore().overview();
+    const resources = await resourceSummary(app.getPath('userData')).catch(() => undefined);
+    return localDiagnosticSnapshot(app.getPath('userData'), overview, resources, recoveryStore());
+  });
+  ipcMain.handle('recovery:cleanup-dismissed', async (event) => {
+    assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('请先等待当前任务结束或取消。');
+    return recoveryStore().cleanupDismissedDrafts();
+  });
   ipcMain.handle('recovery:diagnostics', async (event) => {
     const owner = assertSender(event);
     if (active || activeAI || exportDialogOpen) throw new Error('请先等待当前任务结束或取消。');
@@ -351,7 +476,10 @@ function registerIPC(): void {
     try {
       const selection = await dialog.showSaveDialog(owner, { title: '导出诊断报告', defaultPath: '映序-诊断报告.json', filters: [{ name: 'JSON 诊断报告', extensions: ['json'] }] });
       if (selection.canceled || !selection.filePath) return null;
-      const report = diagnosticReport(await recoveryStore().overview(), { version: app.getVersion(), platform: process.platform, arch: process.arch }, await resourceSummary(app.getPath('userData')));
+      const overview = await recoveryStore().overview();
+      const resources = await resourceSummary(app.getPath('userData'));
+      const diagnostics = await localDiagnosticSnapshot(app.getPath('userData'), overview, resources, recoveryStore());
+      const report = diagnosticReport(overview, { version: app.getVersion(), platform: process.platform, arch: process.arch }, resources, diagnostics);
       await atomicJson(selection.filePath, report);
       return selection.filePath;
     } catch { throw new Error('诊断报告写入失败，请检查目标位置和磁盘空间。'); }
@@ -363,15 +491,15 @@ function registerIPC(): void {
     catch { throw new Error('自动草稿保存失败，旧草稿未覆盖。请检查磁盘空间／权限并手动保存项目。'); }
   });
   ipcMain.handle('recovery:dismiss', (event, id: unknown, revision: unknown) => { assertSender(event); return recoveryStore().dismissDraft(z.string().uuid().parse(id), z.number().int().nonnegative().parse(revision)); });
-  ipcMain.handle('recovery:load', async (event, id: unknown) => {
+  ipcMain.handle('recovery:load', async (event, id: unknown, digest: unknown) => {
     assertSender(event);
-    const draft = await recoveryStore().loadDraft(z.string().uuid().parse(id));
+    const draft = await recoveryStore().loadDraft(z.string().uuid().parse(id), z.string().regex(/^[a-f0-9]{64}$/u).optional().parse(digest));
     const previews: Record<string, string> = {};
     for (const scene of draft.project.scenes) if (scene.imagePath && !previews[scene.imagePath]) {
       try { previews[scene.imagePath] = await thumbnail(scene.imagePath); } catch { /* 保留缺失引用，允许继续编辑。 */ }
     }
-    for (const scene of draft.project.scenes) if (scene.video && !previews[scene.video.path]) {
-      try { previews[scene.video.path] = (await inspectVideo(scene.video.path, { start: scene.video.start, thumbnail: true })).preview!; } catch { /* 保留缺失视频引用。 */ }
+    for (const scene of draft.project.scenes) if (scene.video && !previews[videoPreviewKey(scene.video)]) {
+      try { previews[videoPreviewKey(scene.video)] = (await inspectVideo(scene.video.path, { start: scene.video.start, thumbnail: true })).preview!; } catch { /* 保留缺失视频引用。 */ }
     }
     return { draft, previews };
   });
@@ -428,6 +556,47 @@ function registerIPC(): void {
       return selection.canceled || !selection.filePath ? null : await writeVisualLibrary(selection.filePath, library);
     } finally { exportDialogOpen = false; finishClosing(); }
   });
+  ipcMain.handle('manuscript:export', async (event, name: unknown, raw: unknown) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const text = checkMarkdown(raw);
+    const title = Array.from(z.string().trim().min(1).max(100).parse(name)).slice(0, 60).join('').replace(/[\\/:*?"<>|\p{Cc}]/gu, '-').replace(/^\.+/u, '') || '稿件';
+    exportDialogOpen = true;
+    try {
+      const selection = await dialog.showSaveDialog(owner, { title: '将稿件正文另存为新文件', defaultPath: title + '.md', filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }] });
+      return selection.canceled || !selection.filePath ? null : await writeMarkdown(selection.filePath, text);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('scene-plan:import', async (event) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    exportDialogOpen = true;
+    try {
+      const selection = await dialog.showOpenDialog(owner, { title: '导入分镜协作 JSON 并预览', properties: ['openFile'], filters: [{ name: '分镜协作 JSON', extensions: ['json'] }] });
+      return selection.canceled || !selection.filePaths[0] ? null : await readScenePlan(selection.filePaths[0]);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('scene-plan:export', async (event, raw: unknown, title?: unknown) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const plan = parseScenePlanFile(raw, 'export');
+    const name = Array.isArray(plan) ? z.string().max(100).optional().parse(title)?.trim() || '分句提示词' : plan.title;
+    const defaultPath = name.replace(/[\\/:]/gu, '-') + (Array.isArray(plan) ? '_提示词.json' : '-分镜协作.json');
+    exportDialogOpen = true;
+    try {
+      const selection = await dialog.showSaveDialog(owner, { title: '导出分镜协作 JSON', defaultPath, filters: [{ name: '分镜协作 JSON', extensions: ['json'] }] });
+      return selection.canceled || !selection.filePath ? null : await writeScenePlan(selection.filePath, plan);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('book-selection:export', async (event, raw: unknown) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const entries = bookSelectionSchema.parse(raw); exportDialogOpen = true;
+    try {
+      const selection = await dialog.showSaveDialog(owner, { title: '导出完整书单 XLSX', defaultPath: '映序-完整书单.xlsx', filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }] });
+      return selection.canceled || !selection.filePath ? null : await exportBookSelectionXlsx(selection.filePath, entries);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
   ipcMain.handle('subtitles:export', async (event, raw: unknown, workspaceId: unknown, rawFormat: unknown) => {
     const owner = assertSender(event);
     if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
@@ -480,7 +649,7 @@ function registerIPC(): void {
       return `data:audio/wav;base64,${wave.buffer.toString('base64')}`;
     } catch { throw new Error('配音文件缺失或不是支持的 PCM16 WAV，请重新生成。'); }
   });
-  ipcMain.handle('speech:generate', async (event, raw: unknown): Promise<SpeechOutcome> => {
+  ipcMain.handle('speech:generate', async (event, raw: unknown, revision: unknown): Promise<SpeechOutcome> => {
     assertSender(event);
     if (activeAI || active || exportDialogOpen) return { ok: false, error: { code: 'busy', message: '已有任务正在进行，请先等待完成或取消。' } };
     const parsed = speechRequestSchema.safeParse(raw);
@@ -490,7 +659,7 @@ function registerIPC(): void {
     const store = recoveryStore(); let record: string | undefined;
     try {
       record = await store.begin('speech', parsed.data.scenes.length, parsed.data.workspaceId, undefined, parsed.data.id);
-      const credentials = await aiStore('speech').getCredentials();
+      const credentials = await aiStore('speech').getCredentials(revision);
       await store.setParameters(record, generationParameters('speech', parsed.data, credentials.settings));
       const batch = await generateSpeechBatch({ ...credentials, request: parsed.data, signal: task.controller.signal,
         directory: path.join(app.getPath('userData'), 'generated-speech'),
@@ -502,7 +671,7 @@ function registerIPC(): void {
       return { ok: true, batch };
     } catch (error) {
       if (record) await finishRecord(store, record, 'failed');
-      return { ok: false, error: { code: 'config', message: error instanceof DuplicateRequestError ? error.message : '无法读取配音配置或写入任务记录；未自动重试，请检查模型设置及磁盘权限。' } };
+      return { ok: false, error: { code: 'config', message: error instanceof DuplicateRequestError || error instanceof ProfileChangedError ? error.message : '无法读取配音配置或写入任务记录；未自动重试，请检查模型设置及磁盘权限。' } };
     } finally {
       if (activeAI?.id === task.id) activeAI = null;
       finishClosing();
@@ -519,7 +688,7 @@ function registerIPC(): void {
     if (typeof filePath !== 'string' || filePath.length > 4096) throw new Error('图片路径无效。');
     return thumbnail(filePath);
   });
-  ipcMain.handle('image:generate', async (event, raw: unknown): Promise<ImageOutcome> => {
+  ipcMain.handle('image:generate', async (event, raw: unknown, revision: unknown): Promise<ImageOutcome> => {
     assertSender(event);
     if (activeAI || active || exportDialogOpen) return { ok: false, error: { code: 'busy', message: '已有任务正在进行，请先等待完成或取消。' } };
     const parsed = imageRequestSchema.safeParse(raw);
@@ -529,7 +698,7 @@ function registerIPC(): void {
     const store = recoveryStore(); let record: string | undefined;
     try {
       record = await store.begin('image', parsed.data.scenes.length, parsed.data.workspaceId, undefined, parsed.data.id);
-      const credentials = await aiStore('image').getCredentials();
+      const credentials = await aiStore('image').getCredentials(revision);
       await store.setParameters(record, generationParameters('image', parsed.data, credentials.settings));
       const batch = await generateImageBatch({ ...credentials, request: parsed.data, signal: task.controller.signal,
         directory: path.join(app.getPath('userData'), 'generated-images'),
@@ -541,7 +710,7 @@ function registerIPC(): void {
       return { ok: true, batch };
     } catch (error) {
       if (record) await finishRecord(store, record, 'failed');
-      return { ok: false, error: { code: 'config', message: error instanceof DuplicateRequestError ? error.message : '无法读取图片配置或写入任务记录；未自动重试，请检查模型设置及磁盘权限。' } };
+      return { ok: false, error: { code: 'config', message: error instanceof DuplicateRequestError || error instanceof ProfileChangedError ? error.message : '无法读取图片配置或写入任务记录；未自动重试，请检查模型设置及磁盘权限。' } };
     } finally {
       if (activeAI?.id === task.id) activeAI = null;
       finishClosing();
@@ -553,7 +722,18 @@ function registerIPC(): void {
     if (activeAI || active || exportDialogOpen) throw new Error('已有任务进行中，请先取消或等待完成再修改设置。');
     return aiStore().save(raw);
   });
-  ipcMain.handle('ai:run', async (event, raw: unknown): Promise<AIOutcome> => {
+  ipcMain.handle('ai:profiles:get', (event, rawKind: unknown) => {
+    assertSender(event);
+    return aiStore(aiModelKindSchema.parse(rawKind)).getView();
+  });
+  ipcMain.handle('ai:profiles:manage', (event, rawKind: unknown, rawAction: unknown) => {
+    assertSender(event);
+    if (activeAI || active || exportDialogOpen) throw new Error('已有任务进行中，请先取消或等待完成再修改设置。');
+    const kind = aiModelKindSchema.parse(rawKind);
+    const action = aiProfileMutationSchema.parse(rawAction);
+    return aiStore(kind).mutate(action);
+  });
+  ipcMain.handle('ai:run', async (event, raw: unknown, revision: unknown): Promise<AIOutcome> => {
     assertSender(event);
     if (activeAI || active || exportDialogOpen) return { ok: false, error: { code: 'busy', message: '已有任务正在进行，请先等待完成或取消。' } };
     const parsed = aiRequestSchema.safeParse(raw);
@@ -563,9 +743,12 @@ function registerIPC(): void {
     const store = recoveryStore(); let record: string | undefined;
     try {
       record = await store.begin(parsed.data.kind, 1, parsed.data.workspaceId, undefined, parsed.data.id);
-      const credentials = await aiStore().getCredentials();
+      const credentials = await aiStore().getCredentials(revision);
       await store.setParameters(record, generationParameters(parsed.data.kind, parsed.data, credentials.settings));
-      const result = await requestAI({ ...credentials, request: parsed.data, signal: task.controller.signal, onPhase: (phase) => phaseRecord(store, record!, phase), onUsage: async (usage) => {
+      const result = await requestAI({ ...credentials, request: parsed.data, signal: task.controller.signal,
+        onDelta: text => {
+          if (!event.sender.isDestroyed() && activeAI === task && !task.controller.signal.aborted) event.sender.send('ai:manuscript-delta', { id: task.id, text });
+        }, onPhase: (phase) => phaseRecord(store, record!, phase), onUsage: async (usage) => {
         try { await store.usage(record!, usage); }
         catch { store.noteWriteFailure(); throw new AIRequestError('config', '用量记录写入失败，已停止后续处理；服务端可能已计费，请先核对任务记录。'); }
       } });
@@ -576,7 +759,7 @@ function registerIPC(): void {
     } catch (error) {
       if (record) await finishRecord(store, record, error instanceof AIRequestError && error.code === 'cancelled' ? 'cancelled' : 'failed');
       if (error instanceof AIRequestError) return { ok: false, error: { code: error.code, message: error.message } };
-      if (error instanceof DuplicateRequestError) return { ok: false, error: { code: 'config', message: error.message } };
+      if (error instanceof DuplicateRequestError || error instanceof ProfileChangedError) return { ok: false, error: { code: 'config', message: error.message } };
       return { ok: false, error: { code: 'config', message: '无法读取模型配置或写入任务记录；未自动重试，请检查设置及磁盘权限。' } };
     } finally {
       if (activeAI?.id === task.id) activeAI = null;
@@ -594,6 +777,10 @@ function registerIPC(): void {
     for (const scene of project.scenes) if (scene.imagePath) previews[scene.imagePath] = await thumbnail(scene.imagePath);
     return { project, previews, filePath: '' };
   });
+  ipcMain.handle('media:paste-album-image', async (event, data: unknown) => {
+    assertSender(event);
+    return savePastedImage(path.join(app.getPath('userData'), 'album-images'), data);
+  });
   ipcMain.handle('media:images', async (event) => {
     const owner = assertSender(event);
     const selection = await dialog.showOpenDialog(owner, { title: '导入分镜图片', properties: ['openFile', 'multiSelections'], filters: [{ name: '图片', extensions: IMAGE_EXTENSIONS.map((ext) => ext.slice(1)) }] });
@@ -609,6 +796,102 @@ function registerIPC(): void {
     if (selection.canceled) return null;
     await assertMedia(selection.filePaths[0], AUDIO_EXTENSIONS);
     return selection.filePaths[0];
+  });
+  ipcMain.handle('media:reveal-audio', async (event, rawPath: unknown) => {
+    assertSender(event);
+    const filePath = z.string().min(1).max(4096).parse(rawPath);
+    await assertMedia(filePath, AUDIO_EXTENSIONS);
+    shell.showItemInFolder(filePath);
+  });
+  ipcMain.handle('media:open-audio-directory', async (event, rawPath: unknown) => {
+    assertSender(event);
+    const filePath = z.string().min(1).max(4096).parse(rawPath);
+    await assertMedia(filePath, AUDIO_EXTENSIONS);
+    const directory = path.dirname(filePath);
+    const error = await shell.openPath(directory);
+    if (error) throw new Error(`无法打开音频目录：${error}`);
+    return directory;
+  });
+  ipcMain.handle('media:save-audio', async (event, rawPath: unknown) => {
+    const owner = assertSender(event);
+    const filePath = z.string().min(1).max(4096).parse(rawPath);
+    await assertMedia(filePath, AUDIO_EXTENSIONS);
+    const selection = await dialog.showSaveDialog(owner, {
+      title: '另存本地配音',
+      defaultPath: path.basename(filePath),
+      filters: [{ name: '音频', extensions: AUDIO_EXTENSIONS.map((ext) => ext.slice(1)) }],
+    });
+    if (selection.canceled || !selection.filePath) return null;
+    const target = selection.filePath.toLowerCase().endsWith(path.extname(filePath).toLowerCase())
+      ? selection.filePath
+      : `${selection.filePath}${path.extname(filePath)}`;
+    await copyVoiceAudio(filePath, target);
+    return target;
+  });
+  ipcMain.handle('voice-lab:scan', async (event) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    exportDialogOpen = true;
+    try {
+      const selection = await dialog.showOpenDialog(owner, { title: '扫描本地配音历史目录', properties: ['openDirectory'] });
+      if (selection.canceled || !selection.filePaths[0]) return null;
+      return await scanVoiceLabDirectory(selection.filePaths[0]);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('voice-lab:generate', async (event, raw: unknown) => {
+    assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const request = voiceLabPreviewRequestSchema.parse(raw);
+    exportDialogOpen = true;
+    try {
+      return await generateVoiceLabPreview(request, path.join(app.getPath('userData'), 'voice-lab-previews'), (progress) => {
+        if (window && !window.isDestroyed()) window.webContents.send('voice-lab:progress', progress);
+      });
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('voice-lab:save-mp3', async (event, rawPath: unknown) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const filePath = z.string().min(1).max(4096).parse(rawPath);
+    exportDialogOpen = true;
+    try {
+      const source = path.resolve(filePath);
+      const selection = await dialog.showSaveDialog(owner, {
+        title: '另存本地配音 MP3',
+        defaultPath: `${path.basename(source, path.extname(source))}.mp3`,
+        filters: [{ name: 'MP3 音频', extensions: ['mp3'] }],
+      });
+      if (selection.canceled || !selection.filePath) return null;
+      const target = selection.filePath.toLowerCase().endsWith('.mp3') ? selection.filePath : `${selection.filePath}.mp3`;
+      await encodeVoiceLabPreviewMp3(source, target);
+      return target;
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('playground:save-asset', async (event, rawJob: unknown, rawKind: unknown) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const job = playgroundJobSchema.parse(rawJob); const kind = playgroundAssetKindSchema.parse(rawKind);
+    exportDialogOpen = true;
+    try {
+      const extension = kind === 'image' ? 'png' : 'mp4';
+      const selection = await dialog.showSaveDialog(owner, {
+        title: kind === 'image' ? '保存画图实验室本地图片' : '保存画图实验室本地视频',
+        defaultPath: `映序-画图实验室-${job.id.slice(0, 8)}.${extension}`,
+        filters: [{ name: kind === 'image' ? 'PNG 图片' : 'MP4 视频', extensions: [extension] }],
+      });
+      return selection.canceled || !selection.filePath ? null : await writePlaygroundAsset(job, kind, selection.filePath);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('playground:save-assets', async (event, rawJobs: unknown) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const jobs = playgroundJobsSchema.parse(rawJobs);
+    if (!jobs.length) return null;
+    exportDialogOpen = true;
+    try {
+      const selection = await dialog.showOpenDialog(owner, { title: '选择画图实验室批量下载目录', properties: ['openDirectory', 'createDirectory'] });
+      return selection.canceled || !selection.filePaths[0] ? null : await writePlaygroundAssets(jobs, selection.filePaths[0]);
+    } finally { exportDialogOpen = false; finishClosing(); }
   });
   ipcMain.handle('project:save', async (event, raw: unknown) => {
     const owner = assertSender(event);
@@ -645,6 +928,27 @@ function registerIPC(): void {
   });
   ipcMain.handle('project:cancel-package', (event) => { assertSender(event); packageController?.abort(); });
   ipcMain.handle('project:catalog', (event) => { assertSender(event); return projectCatalog().overview(); });
+  ipcMain.handle('project:catalog-scan', async (event) => {
+    const owner = assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    exportDialogOpen = true;
+    try {
+      const selection = await dialog.showOpenDialog(owner, { title: '扫描未登记的映序项目目录', properties: ['openDirectory'] });
+      if (selection.canceled || !selection.filePaths[0]) return null;
+      return await scanProjectDirectory(selection.filePaths[0], (await projectCatalog().overview()).entries);
+    } finally { exportDialogOpen = false; finishClosing(); }
+  });
+  ipcMain.handle('project:catalog-register', async (event, rawPaths: unknown) => {
+    assertSender(event);
+    if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
+    const paths = z.array(z.string().min(1).max(4096)).max(100).parse(rawPaths);
+    let registered = 0;
+    for (const file of paths) {
+      const project = await readProjectFile(file);
+      if (await projectCatalog().remember(file, project)) registered += 1;
+    }
+    return registered;
+  });
   ipcMain.handle('project:catalog-archive', async (event, id: unknown, archived: unknown) => {
     assertSender(event);
     if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
@@ -657,6 +961,9 @@ function registerIPC(): void {
     try { return await openProjectData((await projectCatalog().find(z.string().uuid().parse(id))).path, controller.signal); }
     finally { exportDialogOpen = false; mediaCheckController = null; finishClosing(); }
   });
+  ipcMain.handle('file-cli:status', async (event) => { assertSender(event); return fileCliService().status(); });
+  ipcMain.handle('file-cli:enabled', async (event, raw: unknown) => { assertSender(event); return fileCliService().setEnabled(z.boolean().parse(raw)); });
+  ipcMain.handle('file-cli:scan', async (event) => { assertSender(event); await fileCliService().scanOnce(); return fileCliService().status(); });
   ipcMain.handle('export:start', async (event, raw: unknown, workspaceId: unknown, rawMode: unknown, rawReuse: unknown) => {
     const owner = assertSender(event);
     if (active || activeAI || exportDialogOpen) throw new Error('已有任务正在进行。');
@@ -785,7 +1092,9 @@ function createWindow(): void {
 
 void app.whenReady().then(() => { protocol.handle('yingxu-media', (request) => videoPreviews.respond(request)); registerIPC(); createWindow(); });
 app.on('window-all-closed', () => {
+  if (renderQueueScheduler) { clearInterval(renderQueueScheduler); renderQueueScheduler = undefined; }
   active?.controller.abort(); activeAI?.controller.abort(); mediaCheckController?.abort();
+  void fileCli?.stop();
   const cleanup = [...audioPreviewDirectories.entries()].map(async ([url, directory]) => {
     videoPreviews.revoke(url); await rm(directory, { recursive: true, force: true }); audioPreviewDirectories.delete(url);
   });

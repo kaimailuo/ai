@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { requestAI, AIRequestError } from './client';
 import { aiSettingsSchema, normalizeBaseUrl, type AIRequest } from '../../shared/ai';
-import { startMockAI, mockRewrite, mockScenes } from '../../../scripts/helpers/mock-ai';
+import { startMockAI, startMockAnthropic, mockRewrite, mockScenes } from '../../../scripts/helpers/mock-ai';
 
 const key = 'sk-only-for-local-tests';
 function contentRequest(kind: 'rewrite' | 'storyboard'): AIRequest {
@@ -11,11 +11,30 @@ function contentRequest(kind: 'rewrite' | 'storyboard'): AIRequest {
 }
 
 test('API 地址：拒绝公网明文、凭据、查询参数和完整 endpoint', () => {
-  for (const baseUrl of ['http://example.com/v1', 'https://user:secret@example.com/v1', 'https://example.com/v1?key=secret', 'https://example.com/#key', 'file:///tmp/a', 'https://example.com/v1/chat/completions']) {
+  for (const baseUrl of ['http://example.com/v1', 'https://user:secret@example.com/v1', 'https://example.com/v1?key=secret', 'https://example.com/#key', 'file:///tmp/a', 'https://example.com/v1/chat/completions', 'https://api.anthropic.com/v1/messages']) {
     assert.equal(aiSettingsSchema.safeParse({ baseUrl, model: 'm', timeoutSeconds: 60 }).success, false);
   }
   assert.equal(normalizeBaseUrl(' https://example.com/v1/ '), 'https://example.com/v1');
   assert.equal(normalizeBaseUrl('http://127.0.0.1:9999/v1'), 'http://127.0.0.1:9999/v1');
+  assert.equal(aiSettingsSchema.parse({ baseUrl: 'https://example.com/v1', model: 'm', timeoutSeconds: 60 }).thinkingStrategy, undefined);
+});
+
+test('Anthropic 原生协议：发送 /messages、固定版本和 x-api-key，映射文本与用量', async () => {
+  const mock = await startMockAnthropic();
+  try {
+    const settings = { protocol: 'anthropic' as const, baseUrl: mock.baseUrl, model: 'claude-local', timeoutSeconds: 5 };
+    const connection = await requestAI({ settings, apiKey: key, request: { id: randomUUID(), kind: 'test' }, signal: new AbortController().signal });
+    assert.equal(connection.kind, 'test');
+    const rewrite = await requestAI({ settings, apiKey: key, request: contentRequest('rewrite'), signal: new AbortController().signal });
+    assert.equal(rewrite.kind, 'rewrite');
+    if (rewrite.kind === 'rewrite') assert.equal(rewrite.text, 'Anthropic 本机模拟改写。');
+    assert.deepEqual(mock.requests.map((request) => [request.url, request.apiKey, request.version]), [
+      ['/v1/messages', key, '2023-06-01'],
+      ['/v1/messages', key, '2023-06-01'],
+    ]);
+    assert.equal(rewrite.usage?.totalTokens, 18);
+    assert.equal(JSON.stringify(mock.requests).includes('Authorization'), false);
+  } finally { await mock.close(); }
 });
 
 test('真实 HTTP 模拟：连接测试／改写／分镜各只发送一次且请求路径正确', async () => {

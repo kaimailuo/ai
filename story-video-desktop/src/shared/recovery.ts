@@ -12,7 +12,7 @@ export const draftInputSchema = z.object({
 export const draftSchema = draftInputSchema.extend({ updatedAt: z.string().datetime(), dismissed: z.boolean() });
 export type DraftInput = z.infer<typeof draftInputSchema>;
 export type RecoveryDraft = z.infer<typeof draftSchema>;
-export type DraftSummary = Omit<RecoveryDraft, 'project'> & { title: string; sceneCount: number; excerpt: string };
+export type DraftSummary = Omit<RecoveryDraft, 'project'> & { title: string; sceneCount: number; excerpt: string; repair?: { digest: string; count: number } };
 export const artifactSchema = z.object({
   id: z.string().uuid(), kind: z.enum(['image', 'speech', 'text', 'mp4', 'srt', 'ass']),
   path: z.string().min(1).max(4096), sceneId: z.string().max(100).nullable(),
@@ -36,7 +36,7 @@ export const taskUsageSchema = z.object({
 export type TaskUsage = z.infer<typeof taskUsageSchema>;
 export const taskSchema = z.object({
   id: z.string().uuid(), sessionId: z.string().uuid(), ownerPid: z.number().int().positive(),
-  workspaceId: z.string().uuid().nullable(), kind: z.enum(['test', 'rewrite', 'review', 'storyboard', 'image', 'speech', 'mp4', 'srt', 'ass']),
+  workspaceId: z.string().uuid().nullable(), kind: z.enum(['test', 'manuscript', 'rewrite', 'review', 'storyboard', 'image', 'speech', 'mp4', 'srt', 'ass']),
   state: z.enum(['running', 'done', 'partial', 'cancelled', 'failed', 'interrupted']),
   phase: taskPhaseSchema,
   createdAt: z.string().datetime(), updatedAt: z.string().datetime(),

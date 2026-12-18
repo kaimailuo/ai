@@ -1,0 +1,33 @@
+.script-desk { container-type: inline-size; }
+.manuscript-grid { display: grid; grid-template-columns: minmax(108px, 1fr) minmax(0, 2.5fr) minmax(0, 2.1fr); gap: 16px; padding: 0 18px 18px; }
+.manuscript-grid > * { min-width: 0; }
+.manuscript-tree { min-width: 0; overflow-wrap: anywhere; }
+.manuscript-tree:only-child { grid-column: 1 / -1; }
+.manuscript-tree fieldset { min-width: 0; padding: 0; border: 0; margin: 10px 0; }
+.manuscript-tree summary { padding: 7px 0; cursor: pointer; }
+.manuscript-tree nav details details { border-left: 1px solid #424852; padding-left: 7px; }
+.manuscript-tree nav details button { width: 100%; }
+.manuscript-tree select { min-width: 0; max-width: 100%; }
+.manuscript-grid nav { display: flex; flex-direction: column; gap: 5px; max-height: 360px; overflow: auto; }
+.manuscript-grid nav button { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.manuscript-grid nav button[aria-current] { color: #cfb9ff; border-color: #9376c9; background: #28213b; }
+.manuscript-grid :is(select, input:not([type=checkbox]), textarea) { width: 100%; }
+.manuscript-assistant { overflow-wrap: anywhere; }
+.manuscript-images { display: flex; gap: 8px; flex-wrap: wrap; }
+.manuscript-images img { display: block; width: 76px; height: 76px; object-fit: contain; background: #11151c; border-radius: 6px; }
+.manuscript-assistant .ai-workspace-content { padding: 0; }
+.manuscript-assistant label:has(input[type=checkbox]) { flex-direction: row; align-items: center; gap: 4px; }
+.manuscript-assistant section > .ai-actions:first-child { margin-top: 0; justify-content: space-between; }
+.manuscript-assistant h3 { font-size: 12px; margin: 0; }
+.manuscript-assistant summary { cursor: pointer; margin: 10px 0; font-size: 11px; }
+.script-desk > :is([role=status], [role=alert]) { margin: 0 18px 18px; }
+.script-desk pre { overflow-wrap: anywhere; max-height: 190px; overflow: auto; background: #11151c; padding: 10px; white-space: pre-wrap; line-height: 1.7; }
+.script-desk del { color: #ffb3aa; }
+.script-desk ins { color: #86d9bd; text-decoration: none; }
+@container (max-width: 675px) {
+  .manuscript-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .manuscript-tree { grid-column: 1 / -1; }
+  .manuscript-grid nav { flex-direction: row; }
+  .manuscript-grid nav button { flex: 0 0 130px; }
+}
+@container (max-width: 520px) { .manuscript-grid { grid-template-columns: minmax(0, 1fr); } }

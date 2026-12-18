@@ -12,6 +12,7 @@
     "lint": "eslint src scripts vite.config.ts eslint.config.mjs",
     "test:export": "tsx --test src/main/exporter.test.ts",
     "test:ai": "tsx --test src/main/ai/client.test.ts src/main/ai/settings-store.test.ts",
+    "test:script-browser": "tsx scripts/smoke-script-browser.ts",
     "test:ai-desktop": "tsc -p tsconfig.main.json && tsx scripts/smoke-ai.ts",
     "test:images": "tsx --test src/main/ai/image-client.test.ts",
     "test:images-desktop": "tsc -p tsconfig.main.json && tsx scripts/smoke-images.ts",

@@ -33,7 +33,10 @@ export async function reviewProduction(raw: unknown, rawStage: ProductionReviewS
   const problems = productionReviewProblems(project, stage);
   if (problems.length) throw new Error(problems.join('\n'));
   if (stage !== 'storyboard' && stage !== 'captions') {
-    const kinds: MediaCheckItem['kind'][] = stage === 'images' ? ['image', 'video'] : stage === 'speech' ? ['image', 'video', project.narrationMode === 'scenes' ? 'speech' : 'narration'] : ['image', 'video', 'speech', 'narration', 'bgm', 'captions'];
+    const kinds: MediaCheckItem['kind'][] = [];
+    if (requiresPictures(project, stage)) kinds.push('image', 'video');
+    if (requiresSpeech(project, stage)) kinds.push(project.narrationMode === 'scenes' ? 'speech' : 'narration');
+    if (stage === 'export') kinds.push(project.narrationMode === 'scenes' ? 'narration' : 'speech', 'bgm', 'soundEffect', 'captions');
     const report = await (options.checkMedia ?? checkProjectMedia)(project, { signal: options.signal, kinds });
     const failures = productionMediaProblems(project, report, stage);
     if (failures.length) throw new Error(failures.join('\n'));
@@ -42,14 +45,23 @@ export async function reviewProduction(raw: unknown, rawStage: ProductionReviewS
   return productionReviewSchema.parse({ id: randomUUID(), approvedAt: new Date().toISOString(), snapshot: productionReviewSnapshot(project, stage) });
 }
 
-/** 制作审核不接受静音警告或缺项；手动导出继续使用原素材检查规则。 */
+function requiresPictures(project: Project, stage: ProductionReviewStage) {
+  return stage !== 'speech' || !project.production?.setup.speechFirst;
+}
+
+function requiresSpeech(project: Project, stage: ProductionReviewStage) {
+  return stage !== 'images' || !!project.production?.setup.speechFirst;
+}
+
+/** 第二个媒体阶段复核前一个阶段的文件，最终预检仍覆盖全部启用素材。 */
 export function productionMediaProblems(project: Project, report: MediaCheckReport, stage: 'images' | 'speech' | 'export'): string[] {
   const required: { kind: MediaCheckItem['kind']; sceneId?: string; path: string | null }[] = [
-    ...project.scenes.map((scene) => scene.video ? { kind: 'video' as const, sceneId: scene.id, path: scene.video.path } : { kind: 'image' as const, sceneId: scene.id, path: scene.imagePath }),
-    ...(stage !== 'images' ? project.narrationMode === 'scenes'
+    ...(requiresPictures(project, stage) ? project.scenes.map((scene) => scene.video ? { kind: 'video' as const, sceneId: scene.id, path: scene.video.path } : { kind: 'image' as const, sceneId: scene.id, path: scene.imagePath }) : []),
+    ...(requiresSpeech(project, stage) ? project.narrationMode === 'scenes'
       ? project.scenes.map((scene) => ({ kind: 'speech' as const, sceneId: scene.id, path: scene.speech?.path ?? null }))
       : [{ kind: 'narration' as const, sceneId: undefined, path: project.narrationPath }] : []),
     ...(stage === 'export' && project.bgmPath ? [{ kind: 'bgm' as const, path: project.bgmPath }] : []),
+    ...(stage === 'export' ? project.scenes.flatMap((scene) => (scene.soundEffects ?? []).map((effect) => ({ kind: 'soundEffect' as const, sceneId: scene.id, path: effect.path }))) : []),
     ...(stage === 'export' && project.captions ? project.scenes.map((scene) => ({ kind: 'captions' as const, sceneId: scene.id, path: null })) : []),
   ];
   const failures = required.flatMap((expected) => {

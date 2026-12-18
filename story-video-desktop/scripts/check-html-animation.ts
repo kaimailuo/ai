@@ -20,7 +20,7 @@ async function main() {
   const frameSize = 320 * 180 * 3; assert.equal(frames.length, frameSize * 30); assert.notDeepEqual(frames.subarray(0, frameSize), frames.subarray(frameSize * 20, frameSize * 21));
   assert.ok(frames.subarray(frameSize * 20, frameSize * 21).some((value) => value > 180), '实际标题／强调条存在');
   const project = createProject(); project.captions = false; project.transition = 'cut'; project.bgmPath = null;
-  project.scenes = [{ ...project.scenes[0], imagePath: null, motion: 'still', duration: 1, video: { path: source.path, start: 0, volume: 0 } }];
+  project.scenes = [{ ...project.scenes[0], imagePath: null, motion: 'still', duration: 1, video: { path: source.path, start: 0, volume: 0, speed: 1 } }];
   const outputPath = path.join(directory, '模板正式合成.mp4'); await exportVideo({ project, outputPath, size: { width: 320, height: 180 }, signal: new AbortController().signal, onProgress() {} });
   await run(binary, ['-v', 'error', '-xerror', '-i', outputPath, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-']);
   const controller = new AbortController(); const pending = renderHtmlAnimation({ ...request, duration: 10 }, path.join(directory, 'cancelled'), controller.signal);

@@ -6,10 +6,12 @@ import { z } from 'zod';
 import sharp from 'sharp';
 import { artifactSchema, draftInputSchema, draftSchema, taskSchema, taskPhaseSchema, taskUsageSchema, type TaskUsage, type TaskEvent, type TaskPhase, type ArtifactCheck, type DraftInput, type PreparedArtifact, type RecoveryDraft, type RecoveryOverview, type RecoveryTask, type TaskArtifact } from '../shared/recovery';
 import { loadPcmWave } from './audio/wav';
+import { recoverableConversations } from './manuscript-recovery';
 import { sceneSchema, adoptSceneSpeech, type Scene } from '../shared/project';
 import { generationParametersSchema, type GenerationParameters } from '../shared/generation-parameters';
 import { recoveredTextResultSchema, textRecoveryRequestSchema, validateScriptReview, type AISettings, type TextRecoveryRequest, type RecoveredTextResult } from '../shared/ai';
 import { assertCachedText } from './generation-parameters';
+import { recoveryCleanupPreviewSchema, recoveryCleanupResultSchema, type RecoveryCleanupPreview, type RecoveryCleanupResult } from '../shared/local-diagnostics';
 
 const uuid = z.string().uuid();
 const MAX_RECORD = 33 * 1024 * 1024;
@@ -93,7 +95,11 @@ export class RecoveryStore {
       return input.revision;
     });
   }
-  async loadDraft(id: string): Promise<RecoveryDraft> {
+  async loadDraft(id: string, repairDigest?: string): Promise<RecoveryDraft> {
+    if (repairDigest !== undefined) return this.serial(async () => {
+      const copy = await recoverableConversations(this.draftFile(id), id, MAX_RECORD, repairDigest);
+      return copy.draft;
+    });
     return this.serial(async () => { const draft = await this.readDraft(id); if (draft.dismissed) throw new Error('草稿已经放弃或已手动保存。'); return draft; });
   }
   async dismissDraft(id: string, revision: number): Promise<void> {
@@ -110,8 +116,14 @@ export class RecoveryStore {
       const drafts: RecoveryOverview['drafts'] = []; const tasks: RecoveryTask[] = [];
       for (const file of await this.files('drafts')) {
         try {
-          const draft = await this.readDraft(file.slice(0, -5));
-          if (!draft.dismissed) { const { project, ...summary } = draft; drafts.push({ ...summary, title: project.title, sceneCount: project.scenes.length, excerpt: project.script.slice(0, 200) }); }
+          const id = file.slice(0, -5);
+          let draft: RecoveryDraft, repair: RecoveryOverview['drafts'][number]['repair'];
+          try { draft = await this.readDraft(id); }
+          catch (error) {
+            if (!(error instanceof z.ZodError)) throw error;
+            ({ draft, repair } = await recoverableConversations(this.draftFile(id), id, MAX_RECORD));
+          }
+          if (!draft.dismissed) { const { project, ...summary } = draft; drafts.push({ ...summary, title: project.title, sceneCount: project.scenes.length, excerpt: project.script.slice(0, 200), ...(repair ? { repair } : {}) }); }
         } catch { this.warnings.add('有草稿损坏、过大或无法读取，原文件已保留；未自动覆盖或删除。'); }
       }
       for (const file of await this.files('tasks')) {
@@ -127,6 +139,28 @@ export class RecoveryStore {
       }
       this.initialized = true;
       return { drafts: drafts.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), tasks: tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 100), warnings: [...this.warnings] };
+    });
+  }
+  async cleanupPreview(): Promise<RecoveryCleanupPreview> {
+    return this.serial(async () => {
+      let dismissedDrafts = 0;
+      for (const file of await this.files('drafts')) {
+        try { if ((await this.readDraft(file.slice(0, -5))).dismissed) dismissedDrafts += 1; } catch { /* 损坏记录保留，不进入清理预览。 */ }
+      }
+      return recoveryCleanupPreviewSchema.parse({ dismissedDrafts, taskRecordsKept: (await this.files('tasks')).length, artifactsKept: true });
+    });
+  }
+  async cleanupDismissedDrafts(): Promise<RecoveryCleanupResult> {
+    return this.serial(async () => {
+      let removedDrafts = 0;
+      for (const file of await this.files('drafts')) {
+        try {
+          if (!(await this.readDraft(file.slice(0, -5))).dismissed) continue;
+          await rm(path.join(this.directory, 'drafts', file), { force: true });
+          removedDrafts += 1;
+        } catch { /* 损坏记录、并发变化或删除失败均保留原文件。 */ }
+      }
+      return recoveryCleanupResultSchema.parse({ removedDrafts, dismissedDrafts: 0, taskRecordsKept: (await this.files('tasks')).length, artifactsKept: true });
     });
   }
   async begin(kind: RecoveryTask['kind'], total: number, workspaceId?: string, exportContext?: RecoveryTask['exportContext'], requestId?: string): Promise<string> {

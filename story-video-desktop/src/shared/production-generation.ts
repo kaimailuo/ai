@@ -1,5 +1,5 @@
 import type { Project } from './project';
-import { productionPlanState, productionStepLabels, type ProductionStep } from './production';
+import { needsScriptCheck, productionPlanState, productionStepLabels, type ProductionStep } from './production';
 import { productionRunNext, productionWorkflowNext, type ProductionWorkflowAction } from './production-run';
 import { planText } from './text-plan';
 
@@ -83,7 +83,10 @@ export class ProductionGenerationController {
   async generate(project: Project): Promise<void> {
     this.assertSession(project);
     const decision = productionRunNext(project);
+    if (needsScriptCheck(project)) throw new Error('请先完成文案预审。');
     const step = decision.step;
+    if (step === 'images' && (project.production?.setup.materialSource ?? 'ai') !== 'ai') throw new Error('当前计划使用手动导入的画面，请在对应工作台选择素材。');
+    if (step === 'storyboard' && project.production?.setup.executionMode === 'direct') throw new Error('直接分句模式请在本地编辑分镜，无需生成文本候选。');
     if (step !== 'rewrite' && step !== 'storyboard' && step !== 'images' && step !== 'speech') throw new Error('当前阶段需要人工核对或本地预检，不发起模型调用。');
     if (step === 'speech' && project.narrationMode !== 'scenes') throw new Error('当前使用全片配音，请明确导入音频并核对，不调用按镜配音模型。');
     const handler = this.generator(project, step);

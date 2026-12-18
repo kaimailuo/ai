@@ -6,21 +6,44 @@ import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { projectSchema, type Project } from '../shared/project';
+import type { ManuscriptTurn } from '../shared/manuscript-chat';
 import { fileDigest } from './render-cache';
 import { atomicJson } from './recovery-store';
 
 const MAX_TOTAL = 2 * 1024 ** 3;
 const MAX_PROJECT = 32 * 1024 ** 2;
 const packageSchema = z.object({ format: z.literal('yingxu-portable-project'), version: z.literal(1), project: projectSchema,
+  workspaceMedia: z.literal(true).optional(),
   files: z.array(z.object({ file: z.string().regex(/^assets\/[a-f0-9-]{36}\.[a-z0-9]{1,8}$/), bytes: z.number().int().positive().max(1024 ** 3), sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict()).max(2500),
 }).strict();
 
 /** 只处理当前可用路径字段；历史审核快照作为历史记录保留，迁移后按原机制过期。 */
-function mapMedia(project: Project, map: (file: string) => string): Project {
-  return { ...project, narrationPath: project.narrationPath ? map(project.narrationPath) : null, bgmPath: project.bgmPath ? map(project.bgmPath) : null,
+function mapMedia(project: Project, map: (file: string) => string, workspaceMedia: boolean): Project {
+  const mapTurn = (turn: ManuscriptTurn) => ({ ...turn, imagePaths: turn.imagePaths?.map(map) });
+  // 旧包的工作台字段是独立的本机记录，未收入原始文件清单。
+  const workspace = workspaceMedia ? {
+    bookSelection: project.bookSelection?.map(book => ({ ...book,
+      coverPath: book.coverPath ? map(book.coverPath) : null, detailPaths: book.detailPaths.map(map),
+    })),
+    playgroundJobs: project.playgroundJobs?.map(job => ({ ...job,
+      referencePaths: job.referencePaths.map(map),
+      assets: job.assets.map(asset => ({ ...asset, path: map(asset.path) })),
+    })),
+    voiceLab: project.voiceLab && { ...project.voiceLab,
+      profiles: project.voiceLab.profiles.map(profile => ({ ...profile, samplePath: profile.samplePath ? map(profile.samplePath) : null })),
+      history: project.voiceLab.history.map(entry => ({ ...entry, path: entry.path ? map(entry.path) : '' })),
+    },
+  } : {};
+  return { ...project, ...workspace, narrationPath: project.narrationPath ? map(project.narrationPath) : null, bgmPath: project.bgmPath ? map(project.bgmPath) : null,
     ...(project.visualLibrary ? { visualLibrary: { ...project.visualLibrary, characters: project.visualLibrary.characters.map((card) => ({ ...card, referencePaths: card.referencePaths.map(map) })) } } : {}),
+    ...(project.assetAlbums ? { assetAlbums: project.assetAlbums.map((album) => ({ ...album, items: album.items.map((item) => ({ ...item, path: map(item.path) })) })) } : {}),
+    ...(project.scriptDesk ? { scriptDesk: project.scriptDesk.map(item => ({ ...item, turns: item.turns?.map(mapTurn),
+      otherSessions: item.otherSessions?.map(session => ({ ...session, turns: session.turns.map(mapTurn) })),
+    })) } : {}),
     scenes: project.scenes.map((scene) => ({ ...scene, imagePath: scene.imagePath ? map(scene.imagePath) : null,
       ...(scene.video ? { video: { ...scene.video, path: map(scene.video.path) } } : {}),
+      ...(scene.videoVersions ? { videoVersions: scene.videoVersions.map((video) => ({ ...video, path: map(video.path) })) } : {}),
+      ...(scene.soundEffects ? { soundEffects: scene.soundEffects.map((effect) => ({ ...effect, path: map(effect.path) })) } : {}),
       ...(scene.imageVersions ? { imageVersions: scene.imageVersions.map((image) => ({ ...image, path: map(image.path) })) } : {}),
       ...(scene.speech ? { speech: { ...scene.speech, path: map(scene.speech.path) } } : {}),
     })),
@@ -52,7 +75,7 @@ export async function packageProject(raw: Project, parent: string, options: { si
       sources.set(file, `assets/${randomUUID()}.${ext}`);
     }
     return sources.get(file)!;
-  });
+  }, true);
   if (sources.size > 2500) throw new Error('项目引用超过 2500 个文件，请先精简历史版本引用。');
   let totalBytes = 0; const plannedSizes = new Map<string, number>();
   for (const file of sources.keys()) {
@@ -86,7 +109,7 @@ export async function packageProject(raw: Project, parent: string, options: { si
         options.onProgress?.(files.length, sources.size);
       } finally { await handle.close(); }
     }
-    const serialized = JSON.stringify(packageSchema.parse({ format: 'yingxu-portable-project', version: 1, project: portable, files }), null, 2);
+    const serialized = JSON.stringify(packageSchema.parse({ format: 'yingxu-portable-project', version: 1, workspaceMedia: true, project: portable, files }), null, 2);
     if (Buffer.byteLength(serialized) > MAX_PROJECT) throw new Error('打包项目及清单超过 32 MiB。');
     await writeFile(path.join(work, '项目.yingxu.json'), serialized, { flag: 'wx', mode: 0o600 });
     options.signal.throwIfAborted(); await rename(work, target);
@@ -100,7 +123,7 @@ export async function readProjectFile(file: string, signal = new AbortController
   const bundle = packageSchema.parse(raw); const directory = await realpath(path.dirname(file));
   if (new Set(bundle.files.map((entry) => entry.file)).size !== bundle.files.length || bundle.files.reduce((sum, entry) => sum + entry.bytes, 0) > MAX_TOTAL) throw new Error('项目包清单重复或超过总量 2 GiB。');
   const entries = new Map(bundle.files.map((entry) => [entry.file, entry])); const verified = new Map<string, string>();
-  const references = new Set<string>(); mapMedia(bundle.project, (value) => { references.add(value); return value; });
+  const references = new Set<string>(); mapMedia(bundle.project, (value) => { references.add(value); return value; }, !!bundle.workspaceMedia);
   if (references.size !== entries.size) throw new Error('项目包的素材引用与清单不一致。');
   for (const name of references) {
     signal.throwIfAborted(); const entry = entries.get(name);
@@ -111,7 +134,7 @@ export async function readProjectFile(file: string, signal = new AbortController
     if (!info.isFile() || info.size !== entry.bytes || await fileDigest(target, signal) !== entry.sha256) throw new Error('项目包素材缺失或 SHA-256 不匹配，未替换当前项目。');
     verified.set(name, target);
   }
-  return projectSchema.parse(mapMedia(bundle.project, (name) => verified.get(name)!));
+  return projectSchema.parse(mapMedia(bundle.project, (name) => verified.get(name)!, !!bundle.workspaceMedia));
 }
 
 /** 普通另存不得把可迁移素材包清单降级为绝对路径项目。编辑后请另存 JSON 或重新打包。 */

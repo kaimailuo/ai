@@ -17,7 +17,7 @@ export function modelQueueStage(project: Project): ModelQueueItem['stage'] | nul
 }
 
 export function modelQueueReviewed(item: ModelQueueItem, project: Project): boolean {
-  if (item.stage === 'rewrite') return project.rewriteHistory.some(entry => entry.original === item.project.script && entry.rewritten === project.script);
+  if (item.stage === 'rewrite') return project.rewriteHistory.some(entry => entry.source !== 'review' && entry.original === item.project.script && entry.rewritten === project.script);
   return productionReviewState(project, item.stage) === 'approved';
 }
 

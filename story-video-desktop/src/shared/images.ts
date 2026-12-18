@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Scene } from './project';
 import type { AIErrorCode } from './ai';
 import { visualContextSchema } from './visual-library';
 
@@ -29,3 +30,13 @@ export type ImageItem = { sceneId: string; prompt: string } & (
 export interface ImageBatch { items: ImageItem[]; state: 'done' | 'cancelled' | 'stopped'; total: number; warning?: string }
 export type ImageOutcome = { ok: true; batch: ImageBatch } | { ok: false; error: { code: AIErrorCode; message: string } };
 export interface ImageProgress { jobId: string; completed: number; total: number; message: string }
+
+/** 批量生图仅处理静图分镜，视频即使没有备用静图也已有画面。 */
+export function imageBatchScope(scenes: readonly Scene[], selectedIds: readonly string[]) {
+  const stills = scenes.filter(scene => !scene.video);
+  return {
+    stills,
+    missing: stills.filter(scene => !scene.imagePath),
+    selected: stills.filter(scene => selectedIds.includes(scene.id)),
+  };
+}

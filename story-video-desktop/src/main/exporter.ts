@@ -5,18 +5,20 @@ import { createHash } from 'node:crypto';
 import { release } from 'node:os';
 import sharp from 'sharp';
 import { projectSchema, type Project, type Scene } from '../shared/project';
-import { resolveFfmpeg } from './media-files';
+import { assertSeparateOutput, projectVisualFiles, resolveFfmpeg } from './media-files';
 import { prepareAudioMix } from './audio/mix';
 import { assertMediaReport, checkProjectMedia } from './media-check';
 export { assertMedia, AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, resolveFfmpeg } from './media-files';
 import { compileSceneCaptions, compileProjectCaptions, sceneFrameCount } from '../shared/captions';
 import { cameraAt, cameraFilter, DISSOLVE_FRAMES } from '../shared/camera';
+import { cropWindow } from '../shared/image-crop';
 import type { TaskPhase } from '../shared/recovery';
 import { fileDigest, RenderCache } from './render-cache';
 import { captionSvg } from '../shared/caption-style';
 import { watermarkSvg } from '../shared/branding';
 import { assertDiskBudget, DISK_RESERVE, exportBudget } from './resources';
 import { videoInput } from './video-clips';
+import { videoSourceDuration } from '../shared/video-clip';
 export { captionSvg } from '../shared/caption-style';
 
 export interface RenderOptions {
@@ -40,6 +42,14 @@ const diskFullMessage = '处理过程中磁盘空间不足。请释放空间或�
 
 function checkAbort(signal: AbortSignal): void {
   if (signal.aborted) throw new ExportCancelled();
+}
+
+/** 运镜和字幕都按输出帧编号工作，先变速并采样到项目帧率，补齐片尾舍入差。 */
+function clipTimeline(scene: Scene): string {
+  if (!scene.video) return '';
+  const sourceDuration = videoSourceDuration(scene.duration, scene.video.speed);
+  return `trim=duration=${sourceDuration},settb=1/900000,setpts=(PTS-STARTPTS)/${scene.video.speed},`
+    + `fps=30,tpad=stop_mode=clone:stop=4,trim=end_frame=${sceneFrameCount(scene.duration)},`;
 }
 
 export async function runFfmpeg(binary: string, args: string[], options: {
@@ -105,8 +115,11 @@ export async function exportVideo(options: RenderOptions): Promise<string> {
   if (!path.isAbsolute(options.outputPath) || path.extname(options.outputPath).toLowerCase() !== '.mp4') {
     throw new Error('导出目标必须是本地 MP4 文件。');
   }
+  const visualFiles = projectVisualFiles(project);
+  await assertSeparateOutput(options.outputPath, visualFiles);
   await options.onPhase?.('validating');
-  try { assertMediaReport(await checkProjectMedia(project, { signal: options.signal, ffmpegPath: options.ffmpegPath })); }
+  const effectDurations = new Map<string, number>();
+  try { assertMediaReport(await checkProjectMedia(project, { signal: options.signal, ffmpegPath: options.ffmpegPath, effectDurations })); }
   catch (error) { checkAbort(options.signal); throw error; }
   const binary = options.ffmpegPath ?? await resolveFfmpeg();
   const short = project.resolution === '1080p' ? 1080 : 720;
@@ -143,9 +156,16 @@ export async function exportVideo(options: RenderOptions): Promise<string> {
       await assertDiskBudget(work, DISK_RESERVE, options.diskAvailable);
       const name = `scene-${String(index).padStart(3, '0')}.mp4`;
       segmentNames.push(name);
-      const captions = project.captions ? compileSceneCaptions(scene, project.narrationMode) : [];
+      const captions = project.captions ? compileSceneCaptions(scene, project.narrationMode, project.captionStyle) : [];
       const normalizedImage = path.join(work, `image-${index}.png`);
-      if (!scene.video) await sharp(scene.imagePath!, { limitInputPixels: 80_000_000 }).rotate().resize(width, height, { fit: 'cover' }).png().toFile(normalizedImage);
+      if (!scene.video) {
+        const source = sharp(scene.imagePath!, { limitInputPixels: 80_000_000 }).autoOrient();
+        if (scene.imageCrop) {
+          const { autoOrient } = await source.metadata();
+          source.extract(cropWindow(autoOrient.width, autoOrient.height, width / height, scene.imageCrop));
+        }
+        await source.resize(width, height, { fit: scene.imageCrop ? 'fill' : 'cover' }).png().toFile(normalizedImage);
+      }
       checkAbort(options.signal);
       const input = scene.video ? videoInput(scene.video.path, scene.video.start) : ['-loop', '1', '-framerate', '30', '-i', normalizedImage];
       const overlays: { x: number; y: number }[] = [];
@@ -170,13 +190,14 @@ export async function exportVideo(options: RenderOptions): Promise<string> {
       if (previousFrame) {
         const previous = project.scenes[index - 1]; const frames = sceneFrameCount(previous.duration);
         const point = previous.camera ? cameraAt(previous.camera, frames - 1, frames) : { zoom: previous.motion === 'zoom' ? Math.min(1 + (frames - 1) * 0.0004, 1.08) : 1, x: 0.5, y: 0.5 };
-        const previousInput = previous.video ? videoInput(previous.video.path, previous.video.start + (frames - 1) / 30) : ['-i', path.join(work, `image-${index - 1}.png`)];
-        await runFfmpeg(binary, [...previousInput, '-an', '-vf', `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1${cameraFilter({ from: point, to: point }, 1, width, height)}`, '-frames:v', '1', previousFrame], { signal: options.signal, cwd: work, duration: 1 / 30, progress() {} });
+        const previousInput = previous.video ? videoInput(previous.video.path, previous.video.start) : ['-i', path.join(work, `image-${index - 1}.png`)];
+        const tail = previous.video ? `${clipTimeline(previous)}trim=start_frame=${frames - 1},setpts=PTS-STARTPTS,` : '';
+        await runFfmpeg(binary, [...previousInput, '-an', '-vf', `${tail}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1${cameraFilter({ from: point, to: point }, 1, width, height)}`, '-frames:v', '1', previousFrame], { signal: options.signal, cwd: work, duration: 1 / 30, progress() {} });
       }
       const previousHash = previousFrame && cache ? await fileDigest(previousFrame, options.signal) : '';
       // 使用实际栅格字幕指纹，字体安装变化也会失效；音轨每次重新合成。
-      const key = cache ? createHash('sha256').update(JSON.stringify({ version: 3, engine, os: release(), sharp: sharp.versions,
-        image: await fileDigest(scene.video?.path ?? normalizedImage, options.signal), ...(scene.video ? { videoStart: scene.video.start } : {}), width, height, duration: scene.duration,
+      const key = cache ? createHash('sha256').update(JSON.stringify({ version: scene.video ? 5 : 4, engine, os: release(), sharp: sharp.versions,
+        image: await fileDigest(scene.video?.path ?? normalizedImage, options.signal), ...(scene.video ? { videoStart: scene.video.start, videoSpeed: scene.video.speed } : {}), width, height, duration: scene.duration,
           motion: scene.motion, transition: project.transition, captions, captionHashes, overlays, ...(scene.camera ? { camera: scene.camera } : {}), ...(previousFrame ? { previousHash, dissolveFrames: DISSOLVE_FRAMES } : {}), ...(watermark ? { watermarkHash } : {}) })).digest('hex') : '';
       if (cache && await cache.restore(key, path.join(work, name), options.signal, () => runFfmpeg(binary,
         ['-xerror', '-i', name, '-map', '0:v:0', '-f', 'null', '-'],
@@ -184,7 +205,7 @@ export async function exportVideo(options: RenderOptions): Promise<string> {
         completed += scene.duration; options.onCache?.({ scene: index, result: 'reused' });
         report(completed / total * 85, `复用已核验分镜 ${index + 1}/${project.scenes.length}`); continue;
       }
-      const base = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1${scene.video ? ',fps=30,setpts=PTS-STARTPTS' : ''}`;
+      const base = `${clipTimeline(scene)}scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1`;
       const motion = scene.camera ? cameraFilter(scene.camera, sceneFrameCount(scene.duration), width, height) : scene.motion === 'zoom'
         ? `,zoompan=z='min(1+on*0.0004,1.08)':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d=1:s=${width}x${height}:fps=30`
         : '';
@@ -230,7 +251,7 @@ export async function exportVideo(options: RenderOptions): Promise<string> {
     await options.onPhase?.('assembling');
     checkAbort(options.signal);
     await writeFile(path.join(work, 'segments.txt'), segmentNames.map((name) => `file '${name}'`).join('\n'));
-    const audio = await prepareAudioMix(project, work, options.signal, (args, duration) => runFfmpeg(binary, args, { signal: options.signal, cwd: work, duration, progress: () => undefined }), 1);
+    const audio = await prepareAudioMix(project, work, options.signal, (args, duration) => runFfmpeg(binary, args, { signal: options.signal, cwd: work, duration, progress: () => undefined }), effectDurations, 1);
     const inputs = ['-f', 'concat', '-safe', '1', '-i', 'segments.txt', ...audio.inputs];
     report(86, '合成音轨与 MP4');
     await runFfmpeg(binary, [
@@ -241,6 +262,8 @@ export async function exportVideo(options: RenderOptions): Promise<string> {
       signal: options.signal, cwd: work, duration: total,
       progress: (fraction) => report(86 + fraction * 13, '合成音轨与 MP4'),
     });
+    checkAbort(options.signal);
+    await assertSeparateOutput(options.outputPath, visualFiles);
     checkAbort(options.signal);
     await rename(path.join(work, 'final.mp4'), options.outputPath);
     report(100, 'MP4 导出完成');

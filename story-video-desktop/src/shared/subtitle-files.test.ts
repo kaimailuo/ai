@@ -36,6 +36,7 @@ test('字幕样式只输出安全 SVG，超区域拒绝，样式改变使字幕�
   assert.ok(svg.includes('fill="#ff0000"')); assert.ok(!svg.includes('<script>')); assert.ok(svg.includes('&lt;script&gt;'));
   assert.ok(layoutCaption('字幕', 720, 1280, style).baseline < 250);
   assert.throws(() => captionSvg('长'.repeat(180), 1920, 1080, { ...style, scale: 2, safePercent: 25 }), /安全区域/);
+  assert.match(captionSvg('这是秘密', 720, 1280, { ...style, blockedWords: ['秘密'] }), />这是\*\*<\/text>/);
   const project = fixture(); const planned = applyProductionPlan(project, productionInput(project), crypto.randomUUID(), new Date().toISOString());
   const changed = { ...planned, captionStyle: style };
   assert.notEqual(productionReviewSnapshot(planned, 'captions'), productionReviewSnapshot(changed, 'captions'));

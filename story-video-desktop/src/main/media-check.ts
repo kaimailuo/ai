@@ -8,20 +8,25 @@ import { mediaCheckErrors, type MediaCheckItem, type MediaCheckReport } from '..
 import { assertMedia, AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, resolveFfmpeg } from './media-files';
 import { sceneWave } from './audio/scene-wave';
 import { inspectVideo } from './video-clips';
+import { videoSourceDuration } from '../shared/video-clip';
 
 /** 完整解码到空输出；强制本地音频 demuxer，不接受伪装成音频的播放列表／远程资源。 */
-export async function decodeLocalAudio(filePath: string, binary: string, signal?: AbortSignal, timeoutMs = 30000): Promise<void> {
+export async function decodeLocalAudio(filePath: string, binary: string, signal?: AbortSignal, timeoutMs = 30000): Promise<number> {
   const formats: Record<string, string> = { '.mp3': 'mp3', '.wav': 'wav', '.m4a': 'mov', '.aac': 'aac', '.flac': 'flac', '.ogg': 'ogg' };
   const format = formats[path.extname(filePath).toLowerCase()];
   if (!path.isAbsolute(filePath) || !format) throw new Error('不支持的本地音频路径。');
   signal?.throwIfAborted();
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(binary, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-max_alloc', '268435456', '-progress', 'pipe:1', '-nostats', '-protocol_whitelist', 'file,pipe', '-f', format, '-err_detect', 'explode', '-threads', '1', '-i', filePath, '-map', '0:a:0', '-vn', '-sn', '-dn', '-threads', '1', '-f', 'null', '-'], { shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
-    let progress = ''; let decoded = false;
+  return new Promise<number>((resolve, reject) => {
+    const child = spawn(binary, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-max_alloc', '268435456', '-progress', 'pipe:1', '-nostats', '-protocol_whitelist', 'file,pipe', '-f', format, '-err_detect', 'explode', '-threads', '1', '-i', filePath, '-map', '0:a:0', '-vn', '-sn', '-dn', '-af', 'asetpts=N/SR/TB', '-threads', '1', '-f', 'null', '-'], { shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
+    let progress = ''; let duration = 0;
     child.stdout.on('data', (chunk: Buffer) => {
       progress += chunk.toString();
       const lines = progress.split('\n'); progress = lines.pop()!.slice(-1024);
-      if (lines.some((line) => line.startsWith('out_time_us=') && Number(line.slice(12)) > 0)) decoded = true;
+      for (const line of lines) {
+        if (!line.startsWith('out_time_us=')) continue;
+        const seconds = Number(line.slice(12)) / 1_000_000;
+        if (Number.isFinite(seconds)) duration = Math.max(duration, seconds);
+      }
     });
     let timedOut = false;
     const stop = () => { child.kill('SIGKILL'); };
@@ -34,13 +39,13 @@ export async function decodeLocalAudio(filePath: string, binary: string, signal?
       cleanup();
       if (signal?.aborted) reject(signal.reason);
       else if (timedOut) reject(new Error('音频检查超时，未确认可用；请缩短音频或转换后重新导入。'));
-      else if (code !== 0 || !decoded) reject(new Error('音频损坏、为空、无音轨或不是支持的格式，请转换后重新导入。'));
-      else resolve();
+      else if (code !== 0 || !duration) reject(new Error('音频损坏、为空、无音轨或不是支持的格式，请转换后重新导入。'));
+      else resolve(duration);
     });
   });
 }
 
-export async function checkProjectMedia(raw: Project, options: { signal?: AbortSignal; ffmpegPath?: string; audioTimeoutMs?: number; kinds?: readonly MediaCheckItem['kind'][] } = {}): Promise<MediaCheckReport> {
+export async function checkProjectMedia(raw: Project, options: { signal?: AbortSignal; ffmpegPath?: string; audioTimeoutMs?: number; kinds?: readonly MediaCheckItem['kind'][]; effectDurations?: Map<string, number> } = {}): Promise<MediaCheckReport> {
   const project = projectSchema.parse(raw);
   const items: MediaCheckItem[] = [];
   // 单次扫描串行、同路径去重，不缓存跨扫描文件；总预算两分钟，超时项明确失败。
@@ -68,7 +73,7 @@ export async function checkProjectMedia(raw: Project, options: { signal?: AbortS
   }
   for (const [index, scene] of project.scenes.entries()) {
     if (scene.video && (includes('image') || includes('video'))) await inspect({ kind: 'video', sceneId: scene.id, sceneIndex: index, path: scene.video.path, active: true, status: 'ok', messages: [] }, async () => {
-      await cached(`video:${scene.video!.start}:${scene.duration}:${scene.video!.volume > 0}`, scene.video!.path, async () => { await inspectVideo(scene.video!.path, { start: scene.video!.start, duration: scene.duration, requireAudio: scene.video!.volume > 0, signal: options.signal, timeoutMs: Math.max(1, Math.min(30000, deadline - Date.now())) }); });
+      await cached(`video:${scene.video!.start}:${scene.duration}:${scene.video!.speed}:${scene.video!.volume > 0}`, scene.video!.path, async () => { await inspectVideo(scene.video!.path, { start: scene.video!.start, duration: videoSourceDuration(scene.duration, scene.video!.speed), requireAudio: scene.video!.volume > 0, signal: options.signal, timeoutMs: Math.max(1, Math.min(30000, deadline - Date.now())) }); });
     });
     if (!scene.video && includes('image')) await inspect({ kind: 'image', sceneId: scene.id, sceneIndex: index, path: scene.imagePath, active: true, status: 'ok', messages: [] }, async () => {
       if (!scene.imagePath) throw new Error(`分镜 ${index + 1} 尚未导入图片。`);
@@ -92,10 +97,22 @@ export async function checkProjectMedia(raw: Project, options: { signal?: AbortS
     if (includes('captions') && project.captions) await inspect({ kind: 'captions', sceneId: scene.id, sceneIndex: index, path: null, active: true, status: 'ok', messages: [] }, async () => {
       const short = project.resolution === '1080p' ? 1080 : 720; const long = project.resolution === '1080p' ? 1920 : 1280;
       const roundedScene: Scene = { ...scene, duration: Math.round(scene.duration * 30) / 30 };
-      for (const cue of compileSceneCaptions(roundedScene, project.narrationMode)) {
+      for (const cue of compileSceneCaptions(roundedScene, project.narrationMode, project.captionStyle)) {
         layoutCaption(cue.text, project.aspect === 'portrait' ? short : long, project.aspect === 'portrait' ? long : short, project.captionStyle);
       }
     });
+    if (includes('soundEffect')) for (const [effectIndex, effect] of (scene.soundEffects ?? []).entries()) {
+      await inspect({ kind: 'soundEffect', sceneId: scene.id, sceneIndex: index, path: effect.path, active: true, status: 'ok', messages: [] }, async () => {
+        const duration = Math.round(scene.duration * 30) / 30;
+        if (effect.start >= duration) throw new Error(`第 ${effectIndex + 1} 条音效起点超过镜头时长。`);
+        await cached('soundEffect', effect.path, async () => {
+          await assertMedia(effect.path, AUDIO_EXTENSIONS);
+          binary ??= options.ffmpegPath ? Promise.resolve(options.ffmpegPath) : resolveFfmpeg();
+          const seconds = await decodeLocalAudio(effect.path, await binary, options.signal, Math.max(1, Math.min(options.audioTimeoutMs ?? 30000, deadline - Date.now())));
+          options.effectDurations?.set(effect.path, seconds);
+        });
+      });
+    }
   }
   for (const [kind, file, active] of [['narration', project.narrationPath, project.narrationMode !== 'scenes'], ['bgm', project.bgmPath, true]] as const) {
     if (!includes(kind)) continue;

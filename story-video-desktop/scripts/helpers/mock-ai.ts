@@ -71,3 +71,29 @@ export async function startMockAI() {
     },
   };
 }
+
+/** 仅供 Anthropic 协议定向测试：本机临时 HTTP 服务，不访问外部网络。 */
+export async function startMockAnthropic() {
+  const requests: { url: string; apiKey: string | undefined; version: string | undefined; body: Record<string, unknown> }[] = [];
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+    const header = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] : value;
+    requests.push({ url: request.url ?? '', apiKey: header(request.headers['x-api-key']), version: header(request.headers['anthropic-version']), body });
+    const messages = body.messages as { role: string; content: string }[];
+    const isTest = messages.length === 1 && messages[0]?.content.includes('请只回复 OK');
+    const content = isTest ? 'OK' : 'Anthropic 本机模拟改写。';
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ id: 'msg_local', type: 'message', role: 'assistant', content: [{ type: 'text', text: content }], stop_reason: 'end_turn', usage: { input_tokens: 11, output_tokens: 7 } }));
+  });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`, requests,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    },
+  };
+}

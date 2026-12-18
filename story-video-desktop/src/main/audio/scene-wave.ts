@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Scene } from '../../shared/project';
 import { loadPcmWave } from './wav';
 
@@ -9,6 +10,9 @@ export async function sceneWave(scene: Scene, index: number) {
   try { wave = await loadPcmWave(scene.speech.path); }
   catch { throw new Error(`分镜 ${index + 1} 的配音缺失或不是支持的 PCM16 WAV，请重新生成或移除。`); }
   if (Math.abs(wave.duration - scene.speech.duration) > 1e-6) throw new Error(`分镜 ${index + 1} 的配音文件时长已改变，请重新生成或移除。`);
+  if (scene.speech.localWaveHash && createHash('sha256').update(wave.buffer).digest('hex') !== scene.speech.localWaveHash) {
+    throw new Error(`分镜 ${index + 1} 的本地配音内容已改变，请重新导入并试听。`);
+  }
   if (Math.round(scene.duration * 30) / 30 + 1e-8 < wave.duration) throw new Error(`分镜 ${index + 1} 时长短于实际配音，请恢复配音时长或延长镜头，避免截断。`);
   return wave;
 }

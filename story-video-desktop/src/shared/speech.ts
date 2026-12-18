@@ -5,11 +5,14 @@ export const speechOptionsSchema = z.object({ voice: z.string().trim().max(200),
 export const speechRequestSchema = z.object({
   id: z.string().uuid(),
   workspaceId: z.string().uuid().optional(),
-  voice: z.string().trim().min(1).max(200),
+  voice: z.string().trim().max(200),
   speed: z.number().min(0.25).max(4),
-  scenes: z.array(z.object({ sceneId: z.string().min(1).max(100), text: z.string().trim().min(1).max(180) }).strict()).min(1).max(100),
-}).strict().refine((value) => new Set(value.scenes.map((scene) => scene.sceneId)).size === value.scenes.length, '分镜编号不能重复');
+  scenes: z.array(z.object({ sceneId: z.string().min(1).max(100), text: z.string().trim().min(1).max(180), voice: z.string().trim().max(200).optional() }).strict()).min(1).max(100),
+}).strict()
+  .refine(value => new Set(value.scenes.map(scene => scene.sceneId)).size === value.scenes.length, '分镜编号不能重复')
+  .refine(value => value.voice || value.scenes.every(scene => scene.voice), '每个分镜需要角色音色或默认音色');
 export const speechClipSchema = z.object({
+  localWaveHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   id: z.string().uuid(), path: z.string().min(1).max(4096), text: z.string().trim().min(1).max(180),
   model: z.string().min(1).max(200), voice: z.string().min(1).max(200), speed: z.number().min(0.25).max(4),
   duration: z.number().positive().max(60), createdAt: z.string().datetime(),
@@ -19,7 +22,7 @@ export type SpeechClip = z.infer<typeof speechClipSchema>;
 export type SpeechOptions = z.infer<typeof speechOptionsSchema>;
 
 export function speechClipMatches(clip: SpeechClip, text: string, options: SpeechOptions = { voice: '', speed: 1 }): boolean {
-  return clip.text === text.trim() && clip.voice === options.voice.trim() && clip.speed === options.speed;
+  return clip.text === text.trim() && (clip.localWaveHash !== undefined || (clip.voice === options.voice.trim() && clip.speed === options.speed));
 }
 export type SpeechItem = { sceneId: string; text: string } & (
   | { ok: true; clip: SpeechClip }

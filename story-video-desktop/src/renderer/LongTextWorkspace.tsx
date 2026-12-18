@@ -45,7 +45,7 @@ export default function LongTextWorkspace({ project, settings, instructions, dis
     const control = new TextRunControl(); active.current = control; setRunning(true); onBusyChange(true); setMessage('正在保存并串行处理分段，可取消后续提交……');
     const release = cancellation?.track(() => control.cancel((taskId) => window.desktop!.cancelAI(taskId)));
     try {
-      const latest = await runTextWork({ work, indices, control, checkpoint: onCheckpoint, onWork, request: (request) => window.desktop!.runAI(request) });
+      const latest = await runTextWork({ work, indices, control, checkpoint: onCheckpoint, onWork, request: (request) => window.desktop!.runAI(request, settings.activeProfileRevision) });
       setMessage(`已保存 ${latest.parts.filter(partComplete).length}/${latest.parts.length} 段有效候选。${control.cancelled ? '已取消后续提交；在途请求可能已计费。' : '遇错停止，未自动补跑；请查看覆盖明细。'}`);
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : '处理未完成，成功候选保留；请核对任务与草稿，不要盲目重发。'); }
     finally { release?.(); active.current = null; setRunning(false); onBusyChange(false); }

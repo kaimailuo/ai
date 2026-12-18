@@ -5,15 +5,42 @@ export const captionStyleSchema = z.object({
   scale: z.number().min(0.5).max(2), color: z.string().regex(/^#[a-fA-F0-9]{6}$/),
   outlineColor: z.string().regex(/^#[a-fA-F0-9]{6}$/),
   position: z.enum(['top', 'center', 'bottom']), safePercent: z.number().min(4).max(25),
+  blockedWords: z.array(z.string().trim().min(1).max(32).refine((word) => !/[\r\n]/u.test(word), '屏蔽词不能包含换行。')).max(100).optional(),
 }).strict();
 export type CaptionStyle = z.infer<typeof captionStyleSchema>;
-export const defaultCaptionStyle: CaptionStyle = { font: 'PingFang SC', scale: 1, color: '#ffffff', outlineColor: '#111827', position: 'bottom', safePercent: 8 };
+export const defaultCaptionStyle: CaptionStyle = { font: 'PingFang SC', scale: 1, color: '#ffffff', outlineColor: '#111827', position: 'bottom', safePercent: 8, blockedWords: [] };
+
+/** 枚举全部命中，包括相互重叠的词条，供遮盖与分条共用。 */
+export function* blockedCaptionRanges(text: string, words: readonly string[]) {
+  for (const word of words) {
+    const term = word.trim();
+    if (!term) continue;
+    for (let start = text.indexOf(term); start !== -1; start = text.indexOf(term, start + 1)) {
+      yield { start, end: start + term.length };
+    }
+  }
+}
+
+/** 按字符数遮盖字幕屏蔽词；词表只影响字幕显示和导出，不修改项目正文或配音稿。 */
+export function maskCaptionText(text: string, words: readonly string[] = []): string {
+  if (!words.length) return text;
+  const masked = new Uint8Array(text.length);
+  for (const { start, end } of blockedCaptionRanges(text, words)) masked.fill(1, start, end);
+  let offset = 0;
+  let result = '';
+  for (const char of text) {
+    result += masked[offset] ? '*' : char;
+    offset += char.length;
+  }
+  return result;
+}
 
 export function layoutCaption(text: string, width: number, height: number, raw?: CaptionStyle) {
   const style = captionStyleSchema.parse(raw ?? defaultCaptionStyle);
+  const displayText = maskCaptionText(text, style.blockedWords);
   const fontSize = Math.round(width * (width < height ? 0.047 : 0.034) * style.scale);
   const limit = Math.max(1, Math.floor(width * (1 - style.safePercent / 50) / fontSize));
-  const lines = text.split('\n').flatMap((paragraph) => {
+  const lines = displayText.split('\n').flatMap((paragraph) => {
     const chars = Array.from(paragraph);
     return chars.length ? Array.from({ length: Math.ceil(chars.length / limit) }, (_, i) => chars.slice(i * limit, (i + 1) * limit).join('')) : [''];
   });

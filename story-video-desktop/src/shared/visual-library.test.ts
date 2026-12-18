@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createProject, projectSchema, selectSceneImage } from './project';
-import { appendVisualLibrary, sceneImageInput, sceneImageMatches, visualLibrarySchema } from './visual-library';
+import { appendVisualLibrary, builtInPromptTemplates, characterCardSchema, characterGroupSchema, clonePromptTemplate, sceneImageInput, sceneImageMatches, visualLibrarySchema } from './visual-library';
 import { libraryFixture } from '../../scripts/helpers/visual-library-fixture';
 import { applyProductionPlan, applyProductionReview, productionInput, productionReviewProblems, productionReviewSnapshot, productionReviewState } from './production';
 
@@ -29,6 +29,66 @@ test('超长组合、重复角色、缺模板和库超量拒绝，导入副本�
   assert.notEqual(merged.characters[1].id, library.characters[0].id); assert.equal(merged.templates[1].revision, 1);
   assert.throws(() => visualLibrarySchema.parse({ ...library, characters: [library.characters[0], library.characters[0]] }));
   assert.throws(() => appendVisualLibrary({ characters: Array.from({ length: 30 }, () => ({ ...library.characters[0], id: crypto.randomUUID() })), templates: [] }, library));
+});
+test('提示词模板可复制为独立副本，原模板和分镜引用保持不变', () => {
+  const library = libraryFixture();
+  const source = library.templates[0];
+  const next = clonePromptTemplate(library, source.id);
+  assert.equal(next.templates.length, 2);
+  assert.notEqual(next.templates[1].id, source.id);
+  assert.equal(next.templates[1].revision, 1);
+  assert.equal(next.templates[1].name, `${source.name} 副本`);
+  assert.equal(next.templates[1].prompt, source.prompt);
+  assert.equal(library.templates.length, 1);
+  assert.throws(() => clonePromptTemplate(next, crypto.randomUUID()), /不存在/);
+  const full = { characters: [], templates: Array.from({ length: 30 }, (_, index) => ({ id: crypto.randomUUID(), revision: 1, name: `模板${index}`, prompt: '内容' })) };
+  assert.throws(() => clonePromptTemplate(full, full.templates[0].id), /最多保存 30 个/);
+});
+test('内置只读模板可用于分镜并复制为项目自定义副本', () => {
+  const project = createProject();
+  const builtIn = builtInPromptTemplates[0];
+  project.scenes[0].prompt = '港口夜景';
+  project.scenes[0].promptTemplateId = builtIn.id;
+  const input = sceneImageInput(project, project.scenes[0]);
+  assert.match(input.prompt, new RegExp(builtIn.prompt));
+  const next = clonePromptTemplate(project.visualLibrary, builtIn.id);
+  assert.equal(next.templates.length, 1);
+  assert.notEqual(next.templates[0].id, builtIn.id);
+  assert.equal(next.templates[0].name, `${builtIn.name} 副本`);
+  assert.equal(project.visualLibrary?.templates.length ?? 0, 0);
+});
+test('角色卡保存参考图类型并拒绝未知类型', () => {
+  const base = libraryFixture().characters[0];
+  const card = characterCardSchema.parse({ ...base, referenceType: 'full-body' });
+  assert.equal(card.referenceType, 'full-body');
+  assert.throws(() => characterCardSchema.parse({ ...base, referenceType: 'unknown' }), /Invalid enum value/);
+});
+test('多人配置保存角色组合，导入时重映射角色编号并拒绝无效引用', () => {
+  const project = createProject();
+  const first = { id: crypto.randomUUID(), revision: 1, name: '小林', description: '短发', tags: [], referencePaths: [] };
+  const second = { id: crypto.randomUUID(), revision: 1, name: '阿桥', description: '长发', tags: [], referencePaths: [] };
+  const group = characterGroupSchema.parse({ id: crypto.randomUUID(), revision: 1, name: '主角搭档', characterIds: [first.id, second.id] });
+  const library = visualLibrarySchema.parse({ characters: [first, second], templates: [], characterGroups: [group] });
+  const merged = appendVisualLibrary(project.visualLibrary, library);
+  assert.equal(merged.characterGroups?.length, 1);
+  assert.equal(merged.characterGroups?.[0].name, '主角搭档');
+  assert.notDeepEqual(merged.characterGroups?.[0].characterIds, group.characterIds);
+  assert.ok(merged.characterGroups?.[0].characterIds.every((id) => merged.characters.some((entry) => entry.id === id)));
+  assert.throws(() => visualLibrarySchema.parse({ characters: [first], templates: [], characterGroups: [{ ...group, characterIds: [crypto.randomUUID(), second.id] }] }), /不存在/);
+});
+test('分镜应用多人配置时记录组合版本，手工偏离或移除组合会使候选失效', () => {
+  const project = createProject();
+  const first = { id: crypto.randomUUID(), revision: 1, name: '小林', description: '短发', tags: [], referencePaths: [] };
+  const second = { id: crypto.randomUUID(), revision: 1, name: '阿桥', description: '长发', tags: [], referencePaths: [] };
+  const group = { id: crypto.randomUUID(), revision: 1, name: '双人', characterIds: [first.id, second.id] };
+  project.visualLibrary = visualLibrarySchema.parse({ characters: [first, second], templates: [], characterGroups: [group] });
+  const scene = project.scenes[0]; scene.prompt = '桥边'; scene.characterIds = [...group.characterIds]; scene.characterGroupId = group.id;
+  const input = sceneImageInput(project, scene);
+  assert.deepEqual(input.visualContext?.group, { id: group.id, revision: 1 });
+  scene.characterIds = [second.id, first.id];
+  assert.throws(() => sceneImageInput(project, scene), /偏离多人配置/);
+  scene.characterIds = [...group.characterIds]; scene.characterGroupId = crypto.randomUUID();
+  assert.throws(() => sceneImageInput(project, scene), /多人配置不存在/);
 });
 test('组合提示词与版本随项目保存重开，角色编辑使审核过期，重审也不放行旧生成图', () => {
   let project = createProject(); project.script = '测试角色。'; project.visualLibrary = libraryFixture();

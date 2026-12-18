@@ -1,15 +1,26 @@
 import { useEffect, useState } from 'react';
 import type { ImportedImage, Project } from '../shared/project';
 import { coverSchema, watermarkSchema, defaultCover, defaultWatermark, watermarkSvg } from '../shared/branding';
+import { createLocalBrandingSuggestions, type BrandingSuggestion, type BrandingSuggestionSet } from '../shared/branding-suggestions';
+import VisualLayoutEditor from './VisualLayoutEditor';
 
 export default function BrandingWorkspace({ project, selected, disabled, onBusyChange, onChange, onInsert }: {
   project: Project; selected: number; disabled: boolean; onBusyChange(busy: boolean): void; onChange(changes: Partial<Project>): void;
   onInsert(image: ImportedImage, placement: 'intro' | 'outro', duration: number): void;
 }) {
   const [cover, setCover] = useState(project.cover ?? defaultCover(project)); const [watermark, setWatermark] = useState(project.watermark ?? defaultWatermark);
+  const [scenePreview, setScenePreview] = useState('');
   const [duration, setDuration] = useState(3); const [preview, setPreview] = useState<{ src: string; snapshot: string } | null>(null);
   const [pending, setPending] = useState(false); const [notice, setNotice] = useState(''); const [error, setError] = useState('');
+  const [suggestionCandidate, setSuggestionCandidate] = useState<BrandingSuggestionSet | null>(null);
   useEffect(() => { setCover(project.cover ?? defaultCover({ title: project.title })); setWatermark(project.watermark ?? defaultWatermark); }, [project.cover, project.watermark, project.title]);
+  useEffect(() => {
+    let cancelled = false;
+    const source = project.scenes[selected]?.imagePath;
+    if (!cover.useSceneImage || !source || !window.desktop?.previewImage) { setScenePreview(''); return () => { cancelled = true; }; }
+    void window.desktop.previewImage(source).then((preview) => { if (!cancelled) setScenePreview(preview); }).catch(() => { if (!cancelled) setScenePreview(''); });
+    return () => { cancelled = true; };
+  }, [cover.useSceneImage, project.scenes, selected]);
   const short = project.resolution === '1080p' ? 1080 : 720; const long = project.resolution === '1080p' ? 1920 : 1280;
   let watermarkPreview = '';
   try { if (watermark.enabled) watermarkPreview = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(watermarkSvg(watermark, project.aspect === 'portrait' ? short : long, project.aspect === 'portrait' ? long : short))}`; }
@@ -25,14 +36,34 @@ export default function BrandingWorkspace({ project, selected, disabled, onBusyC
     try { onChange({ cover: coverSchema.parse(cover), watermark: watermarkSchema.parse(watermark) }); setNotice('封面与水印设置已应用，请保存项目。'); setError(''); }
     catch { setError('请填写有效的封面标题、水印文字及颜色；水印最多 60 字，封面标题最多 100 字。'); }
   }
+  function generateSuggestions() {
+    try {
+      setError('');
+      setSuggestionCandidate(createLocalBrandingSuggestions({ title: cover.title, script: project.script }));
+      setNotice('已生成本地固定标题候选；采用后仍需点击“应用封面与水印设置”。');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : '本地标题候选生成失败。'); }
+  }
+  function adoptSuggestion(suggestion: BrandingSuggestion) {
+    if (!suggestionCandidate) return;
+    if (suggestionCandidate.basedOn.title !== cover.title.trim() || suggestionCandidate.basedOn.script !== project.script.trim()) {
+      setError('封面标题或文案已变化，请重新生成标题候选。');
+      return;
+    }
+    setCover({ ...cover, title: suggestion.title, subtitle: suggestion.subtitle });
+    setSuggestionCandidate(null);
+    setNotice('已带入本地标题候选；请继续点击“应用封面与水印设置”后再保存项目。');
+  }
   return <section className="panel ai-workspace" aria-label="标题封面与片头片尾"><div className="panel-heading"><h2>标题封面与片头片尾</h2></div><div className="ai-workspace-content">
     <p className="field-help">本地文字排版，不调用模型。封面可使用当前分镜图片或纯色背景；片头／片尾插入普通标题卡分镜，会改变全片时长和审核。已有全片配音仍从片头播放，请重新核对音轨；按镜模式的标题卡没有配音，需补配音或明确手动导出。</p>
     <fieldset disabled={disabled || pending}>
       <label>封面标题<input aria-label="封面标题" maxLength={100} value={cover.title} onChange={(event) => setCover({ ...cover, title: event.target.value })} /></label>
       <label>封面副标题<textarea aria-label="封面副标题" maxLength={180} value={cover.subtitle} onChange={(event) => setCover({ ...cover, subtitle: event.target.value })} /></label>
+      <div className="ai-actions"><button className="button small" onClick={generateSuggestions}>生成本地标题建议</button></div>
+      {suggestionCandidate && <div role="region" className="ai-candidate" aria-label="本地标题建议候选"><h3>本地标题建议候选</h3><p className="field-help">固定本地响应，仅依据当前封面标题和文案；不调用模型、不代表平台推荐。采用后仍需应用设置。</p>{suggestionCandidate.suggestions.map((suggestion, index) => <article key={`${suggestion.title}-${index}`}><strong>{suggestion.title}</strong><p>{suggestion.subtitle}</p><button className="button small" onClick={() => adoptSuggestion(suggestion)}>采用标题建议 {index + 1}</button></article>)}<button className="button small" onClick={() => setSuggestionCandidate(null)}>丢弃标题候选</button></div>}
       <label><input type="checkbox" checked={cover.useSceneImage} onChange={(event) => setCover({ ...cover, useSceneImage: event.target.checked })} />使用当前分镜图片作封面背景</label>
       <label>封面背景色<input aria-label="封面背景色" type="color" value={cover.background} onChange={(event) => setCover({ ...cover, background: event.target.value })} /></label>
       <label>封面文字颜色<input aria-label="封面文字颜色" type="color" value={cover.color} onChange={(event) => setCover({ ...cover, color: event.target.value })} /></label>
+      <VisualLayoutEditor aspect={project.aspect} value={cover} disabled={disabled || pending} imagePreview={scenePreview} onChange={(changes) => setCover({ ...cover, ...changes })} />
       <label><input type="checkbox" checked={watermark.enabled} onChange={(event) => setWatermark({ ...watermark, enabled: event.target.checked })} />烧录全片文字水印</label>
       <label>水印文字<input aria-label="水印文字" maxLength={60} value={watermark.text} onChange={(event) => setWatermark({ ...watermark, text: event.target.value })} /></label>
       <label>水印颜色<input aria-label="水印颜色" type="color" value={watermark.color} onChange={(event) => setWatermark({ ...watermark, color: event.target.value })} /></label>

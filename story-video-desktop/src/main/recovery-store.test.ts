@@ -6,6 +6,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { RecoveryStore, atomicJson } from './recovery-store';
 import { createProject } from '../shared/project';
+import { newManuscript } from '../shared/script-desk';
 import type { DraftInput } from '../shared/recovery';
 import { generateSpeechBatch } from './ai/speech-client';
 import { generateImageBatch } from './ai/image-client';
@@ -45,6 +46,58 @@ test('异步乱序与旧请求不覆盖较新草稿，放弃标记不会被旧�
     await assert.rejects(store.loadDraft(input.id), /已经放弃/);
     await store.saveDraft({ ...input, revision: 4 });
     assert.equal((await store.overview()).drafts.length, 1);
+  });
+});
+
+test('局部恢复仅跳过会话损坏的稿件，拒绝预览后变化，保留原件与损坏副本', async () => {
+  await fixture(async (directory, store) => {
+    const input = draft(); input.project.scriptDesk = ['晨港', '暮桥'].map(name => ({ ...newManuscript(name, name),
+      turns: [{ id: randomUUID(), at: new Date().toISOString(), model: '本机', question: '修订', answer: name,
+        withDraft: true, withSource: false, draftHash: 'a'.repeat(64) }] }));
+    await store.saveDraft(input);
+    const folder = path.join(store.directory, 'drafts');
+    const file = path.join(folder, input.id + '.json');
+    const raw = JSON.parse(await readFile(file, 'utf8'));
+    raw.project.scriptDesk[0].turns[0].answer = null;
+    const damaged = JSON.stringify(raw); await writeFile(file, damaged);
+    const summary = (await store.overview()).drafts[0]; assert.equal(summary.repair?.count, 1);
+    assert.deepEqual(await readdir(folder), [path.basename(file)]);
+    await assert.rejects(store.loadDraft(input.id));
+    await writeFile(file, damaged + ' ');
+    await assert.rejects(store.loadDraft(input.id, summary.repair.digest), /变化/);
+    await writeFile(file, damaged);
+    const copy = await new RecoveryStore(directory).loadDraft(input.id, summary.repair.digest);
+    assert.notEqual(copy.id, input.id); assert.equal(copy.sourceFilePath, null);
+    assert.equal(copy.project.scriptDesk?.[0].turns, undefined); assert.equal(copy.project.scriptDesk?.[0].text, '晨港');
+    assert.deepEqual(copy.project.scriptDesk?.[1], input.project.scriptDesk[1]);
+    await store.saveDraft(copy);
+    assert.equal(await readFile(file, 'utf8'), damaged);
+    const backup = (await readdir(folder)).find(name => name.endsWith('.corrupt'))!;
+    assert.equal(await readFile(path.join(folder, backup), 'utf8'), damaged);
+    raw.project.scriptDesk[0].text = null; await writeFile(file, JSON.stringify(raw));
+    assert.deepEqual((await store.overview()).drafts.map(row => row.id), [copy.id]);
+  });
+});
+
+test('同一稿件的两份历史会话损坏，只跳过损坏会话，保留当前会话和完好历史', async () => {
+  await fixture(async (_directory, store) => {
+    const input = draft();
+    const makeTurn = (question: string) => ({ id: randomUUID(), question, at: new Date().toISOString(), model: '本机', answer: '回答',
+      withDraft: true, withSource: false, draftHash: 'a'.repeat(64) });
+    const current = makeTurn('当前');
+    const sessions = ['甲', '乙', '丙'].map(title => ({ id: randomUUID(), turns: [makeTurn(title)] }));
+    input.project.scriptDesk = [{ ...newManuscript('晨港', '正文'), turns: [current], otherSessions: sessions }];
+    await store.saveDraft(input);
+    const file = path.join(store.directory, 'drafts', input.id + '.json');
+    const raw = JSON.parse(await readFile(file, 'utf8'));
+    raw.project.scriptDesk[0].otherSessions[0].turns[0].answer = null;
+    raw.project.scriptDesk[0].otherSessions[2].turns = '损坏';
+    const damaged = JSON.stringify(raw); await writeFile(file, damaged);
+    const peek = (await store.overview()).drafts[0]; assert.equal(peek.repair?.count, 2);
+    const copy = await store.loadDraft(input.id, peek.repair.digest);
+    assert.deepEqual(copy.project.scriptDesk?.[0].turns, [current]);
+    assert.deepEqual(copy.project.scriptDesk?.[0].otherSessions, [sessions[1]]);
+    assert.equal(await readFile(file, 'utf8'), damaged);
   });
 });
 

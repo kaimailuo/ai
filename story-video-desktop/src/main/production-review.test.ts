@@ -5,7 +5,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import sharp from 'sharp';
-import { createProject, type Project } from '../shared/project';
+import { createProject, projectSchema, type Project } from '../shared/project';
+import { productionWorkflowNext } from '../shared/production-run';
 import { applyProductionPlan, applyProductionReview, productionInput, productionReviewState, type ProductionReviewStage } from '../shared/production';
 import { reviewProduction, runProductionReviewTask, type ProductionReviewRuntime } from './production-review';
 import { RecoveryStore } from './recovery-store';
@@ -29,6 +30,33 @@ async function fixture(action: (project: Project, directory: string) => Promise<
 async function approve(project: Project, stage: ProductionReviewStage): Promise<Project> {
   return applyProductionReview(project, stage, await reviewProduction(project, stage, { signal: new AbortController().signal }));
 }
+
+test('先配音时缺图可审核音频，画面审核复核该音频，重开后按选定顺序恢复', async () => {
+  await fixture(async (project) => {
+    const input = productionInput(project); input.setup = { ...input.setup, speechFirst: true };
+    const image = project.scenes[0].imagePath;
+    project.scenes[0].imagePath = null;
+    project = await approve(applyProductionPlan(project, input, randomUUID(), new Date().toISOString()), 'storyboard');
+    assert.equal(project.production?.activeStep, 'speech');
+    await assert.rejects(approve(project, 'images'), /配音审核/);
+    project = await approve(project, 'speech');
+    project = projectSchema.parse(JSON.parse(JSON.stringify(project)));
+    assert.equal(productionWorkflowNext(project).step, 'images');
+    project.scenes[0].imagePath = image;
+    const speech = project.scenes[0].speech!;
+    await writeFile(speech.path, '损坏');
+    await assert.rejects(approve(project, 'images'), /配音/);
+    await writeFile(speech.path, pcmTone());
+    project = await approve(await approve(await approve(project, 'images'), 'captions'), 'export');
+    assert.equal((await prepareProductionExport(project, 'production', { signal: new AbortController().signal })).ready, true);
+    project.scenes[0].imageCrop = { zoom: 2, x: 0.5, y: 1 };
+    assert.equal(productionReviewState(project, 'speech'), 'approved');
+    assert.equal(productionReviewState(project, 'images'), 'stale');
+    project.scenes[0].speechFade = { fadeIn: 0.1, fadeOut: 0 };
+    assert.equal(productionWorkflowNext(project).step, 'speech');
+    assert.equal(productionReviewState(project, 'export'), 'stale');
+  });
+});
 
 test('主进程规则入口重新校验项目与步骤；上游未审不扫描文件', async () => {
   await fixture(async (project) => {

@@ -41,7 +41,7 @@ async function main() {
   project.scenes = Array.from({ length: 18 }, (_, index): Scene => {
     const text = `第${index + 1}镜：本地几何运镜与字幕间隙。`;
     return { id: randomUUID(), text, prompt: '', description: '本地明示测试', imagePath: patterned[index % 3], duration: 33, motion: 'still',
-      ...(index === 8 || index === 16 ? { video: { path: video, start: 1, volume: 0.2 } } : { camera: { from: { zoom: 1.3, x: index % 2, y: 0.5 }, to: { zoom: 1.1, x: 1 - index % 2, y: 0.5 } } }),
+      ...(index === 8 || index === 16 ? { video: { path: video, start: 1, volume: 0.2, speed: 1 } } : { camera: { from: { zoom: 1.3, x: index % 2, y: 0.5 }, to: { zoom: 1.1, x: 1 - index % 2, y: 0.5 } } }),
       subtitleTimeline: { sourceText: text, sourceSpeechId: null, sourceMode: 'global', timing: 'manual', cues: [
         { id: randomUUID(), text: `第${index + 1}镜前段字幕`, start: 5, end: 15 },
         { id: randomUUID(), text: `第${index + 1}镜后段字幕`, start: 20, end: 25 },

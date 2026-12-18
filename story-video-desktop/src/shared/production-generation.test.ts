@@ -2,10 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createProject, type Project } from './project';
-import { applyProductionPlan, applyProductionReview, productionInput, productionReviewSnapshot } from './production';
+import { applyProductionPlan, applyProductionReview, needsScriptCheck, planProduction, productionInput, productionReviewSnapshot, recordScriptCheck } from './production';
 import { setProductionRun } from './production-run';
 import { ProductionGenerationController, type ProductionWorkflowHandlers } from './production-generation';
 import { PreparedTask, TaskCancellationScope } from './task-control';
+import { estimateProductionUsage } from './usage-estimate';
+import { modelQueueStage } from '../renderer/model-queue';
 
 const now = '2026-12-03T00:00:00Z';
 function planned(script = '本地文案'): Project {
@@ -16,6 +18,35 @@ function approve(project: Project, stage: 'storyboard' | 'images' | 'speech' | '
   return applyProductionReview(project, stage, { id: randomUUID(), approvedAt: now, snapshot: productionReviewSnapshot(project, stage) });
 }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
+
+test('自动编排预审排在改写和分镜前，改稿或变更要求后需重新核对，旧自动计划兼容', async () => {
+  const source = planned(); const input = productionInput(source);
+  input.setup = { ...input.setup, executionMode: 'auto', textMode: 'rewrite' };
+  assert.equal(needsScriptCheck(applyProductionPlan(source, input, randomUUID(), now)), false);
+  input.setup.previewScript = true;
+  assert.equal(planProduction(input)[0].requests, 2);
+  const project = setProductionRun(applyProductionPlan(source, input, randomUUID(), now), 'resume', randomUUID(), now);
+  const controller = new ProductionGenerationController(); controller.resume(project.production!.plan.id);
+  assert.equal(controller.workflow(project).target, 'edit');
+  assert.equal(modelQueueStage(project), null);
+  await assert.rejects(controller.generate(project), /预审/);
+  assert.throws(() => approve(project, 'storyboard'), /预审/);
+  assert.equal(recordScriptCheck(project, 'rewrite', '改写稿', now)?.scriptCheck, undefined);
+  const kept = { ...project, production: recordScriptCheck(project, 'manual', project.script, now) };
+  assert.equal(modelQueueStage(kept), 'rewrite');
+  assert.throws(() => approve(kept, 'storyboard'), /先采用改写/);
+  const rewritten = { ...kept, script: '已改写', production: recordScriptCheck(kept, 'rewrite', '已改写', now) };
+  const confirmed = applyProductionPlan(rewritten, productionInput(rewritten), randomUUID(), now);
+  assert.equal(controller.workflow(confirmed).step, 'storyboard');
+  assert.doesNotThrow(() => approve(confirmed, 'storyboard'));
+  assert.equal(needsScriptCheck({ ...kept, script: '换稿' }), true);
+  const edited = { ...project, production: recordScriptCheck(project, 'review', '校订稿', now), script: '校订稿' };
+  const updated = applyProductionPlan(edited, productionInput(edited), randomUUID(), now);
+  assert.equal(needsScriptCheck(updated), false);
+  const next = productionInput(updated); next.setup = { ...next.setup, instructions: '核对人名', textMode: 'original' };
+  assert.equal(needsScriptCheck(applyProductionPlan(updated, next, randomUUID(), now)), true);
+  assert.deepEqual(estimateProductionUsage(next).textRequests, { minimum: 1, maximum: 2 });
+});
 
 test('注册／持久化active／新控制器不授权生成；明确继续一次调用后仍不自动推进或补审', async () => {
   const project = planned(); const before = structuredClone(project); let calls = 0;
@@ -34,6 +65,34 @@ test('旧项目闭包、过期计划、paused和更换计划均阻止提交，�
   await assert.rejects(controller.generate({ ...project, script: '改文' }), /确认当前制作计划/);
   await assert.rejects(controller.generate(setProductionRun(project, 'pause', randomUUID(), now)), /本次会话尚未继续/);
   const changed = applyProductionPlan(project, productionInput(project), randomUUID(), now); await assert.rejects(controller.generate(changed), /本次会话尚未继续/); assert.equal(calls, 1);
+});
+
+test('本地、实拍和外部图片缺失时只定位素材工具，计划和模型队列均无生图请求', async () => {
+  for (const materialSource of ['local', 'footage', 'external'] as const) {
+    const source = planned(); const input = productionInput(source);
+    input.setup = { ...input.setup, materialSource };
+    const project = approve(setProductionRun(applyProductionPlan(source, input, randomUUID(), now), 'resume', randomUUID(), now), 'storyboard');
+    const controller = new ProductionGenerationController(); controller.resume(project.production!.plan.id);
+    assert.deepEqual(estimateProductionUsage(input).imageRequests, { minimum: 0, maximum: 0 });
+    assert.equal(modelQueueStage(project), null);
+    assert.equal(controller.workflow(project).target, 'edit');
+    await assert.rejects(controller.generate(project), /手动导入/);
+    project.scenes[0].imagePath = '/local.png';
+    assert.equal(controller.workflow(project).target, 'review');
+  }
+});
+
+test('直接分句的空镜仅定位本地编辑，统一生成入口拒绝发送文本请求', async () => {
+  const source = planned(); const input = productionInput(source);
+  input.setup.executionMode = 'direct';
+  const project = setProductionRun(applyProductionPlan(source, input, randomUUID(), now), 'resume', randomUUID(), now);
+  project.scenes[0].text = '';
+  const controller = new ProductionGenerationController(); controller.resume(project.production!.plan.id);
+  const calls: string[] = [];
+  controller.register('storyboard', () => ({ project, blocked: '', run: async () => { calls.push('文本请求'); } }));
+  await controller.advance(project, { plan: assert.fail, review: assert.fail, enqueue: assert.fail, queue: assert.fail, edit: step => calls.push(step) });
+  await assert.rejects(controller.generate(project), /直接分句/);
+  assert.deepEqual(calls, ['storyboard']);
 });
 
 test('按最早待办选择图片／配音，导航位置不能跳过审核；人工字幕／预检不调用模型', async () => {

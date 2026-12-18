@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { animationHtml, animationLayout, animationRows, animationTemplates, htmlAnimationSchema, type HTMLAnimation } from './html-animation';
+import { animationHtml, animationLayout, animationPlayback, animationRows, animationTemplates, htmlAnimationSchema, type HTMLAnimation } from './html-animation';
+import { createProject, projectSchema } from './project';
 
 const base: HTMLAnimation = { template: 'title', title: '固定标题', body: '正文', background: '#172033', accent: '#60a5fa', duration: 1, aspect: 'portrait' };
 test('四固定模板横竖屏布局保守容纳；清单／步骤按 2–6 非空行解析，不容纳则拒绝', () => {
@@ -25,4 +26,16 @@ test('模板文本转义、拒绝外部颜色／模板／任意 HTML；逐帧确
   assert.throws(() => animationHtml(request, NaN));
   assert.equal(htmlAnimationSchema.safeParse({ ...request, template: 'custom' }).success, false);
   assert.equal(htmlAnimationSchema.safeParse({ ...request, accent: 'url(https://example.com)' }).success, false);
+});
+
+test('模板快照重开保留隐藏标题，播放预览和导出仍拒绝脚本及外部资源', () => {
+  const draft = { ...base, showTitle: false, body: '</style><script>外部</script>' };
+  const project = projectSchema.parse(JSON.parse(JSON.stringify({ ...createProject(), animationDraft: draft })));
+  assert.deepEqual(project.animationDraft, draft);
+  for (const html of [animationHtml(draft, 5), animationPlayback(draft, 5)]) {
+    assert.doesNotMatch(html, /<h1>|固定标题|<script>/u);
+    assert.match(html, /&lt;script&gt;/u); assert.match(html, /script-src 'none'/u);
+  }
+  assert.ok(!htmlAnimationSchema.safeParse({ ...draft, body: ' ' }).success);
+  assert.throws(() => animationPlayback({ ...draft, background: 'url(external)' }, 0));
 });

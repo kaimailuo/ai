@@ -41,7 +41,7 @@ export class ProjectCatalog {
     await this.pending;
     return { entries: (await this.read()).entries.sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt)), warnings: [...this.warnings] };
   }
-  async remember(file: string, project: Pick<Project, 'title' | 'category'>): Promise<void> {
+  async remember(file: string, project: Pick<Project, 'title' | 'category'>): Promise<boolean> {
     try {
       await this.serial(async () => {
         const canonical = await realpath(file); const catalog = await this.read();
@@ -50,7 +50,8 @@ export class ProjectCatalog {
         const entry = { id: existing?.id ?? randomUUID(), path: canonical, title: project.title, category: project.category, archived: existing?.archived ?? false, lastUsedAt: new Date().toISOString() };
         await atomicJson(this.file, projectCatalogSchema.parse({ version: 1, entries: [...catalog.entries.filter((item) => item.id !== entry.id), entry] }));
       });
-    } catch { this.warnings.add('最近项目登记失败或已达 500 项上限；项目文件已保存／打开，仍可使用原生选择器。目录原记录保留，请检查磁盘权限和目录文件。'); }
+      return true;
+    } catch { this.warnings.add('最近项目登记失败或已达 500 项上限；项目文件已保存／打开，仍可使用原生选择器。目录原记录保留，请检查磁盘权限和目录文件。'); return false; }
   }
   async find(id: string): Promise<CatalogEntry> {
     z.string().uuid().parse(id); await this.pending;

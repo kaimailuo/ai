@@ -34,6 +34,7 @@ export async function generateSpeechClip(options: {
   onPhase?(phase: TaskPhase): Promise<void>;
 }): Promise<SpeechClip> {
   const settings = aiSettingsSchema.parse(options.settings);
+  if ((settings.protocol ?? 'openai') !== 'openai') throw new AIRequestError('config', '配音当前仅支持 OpenAI 兼容协议，请在配音模型设置中选择兼容地址。');
   if (!options.apiKey || /\s/u.test(options.apiKey)) throw new AIRequestError('config', '配音 Key 无效，请重新配置。');
   const controller = new AbortController();
   let timedOut = false;
@@ -109,7 +110,7 @@ export async function generateSpeechBatch(options: {
     if (options.signal.aborted) { batch.state = 'cancelled'; break; }
     options.onProgress({ jobId: request.id, completed: batch.items.length, total: batch.total, message: `正在配音第 ${batch.items.length + 1}/${batch.total} 镜` });
     try {
-      const clip = await generateSpeechClip({ ...options, text: scene.text, voice: request.voice, speed: request.speed });
+      const clip = await generateSpeechClip({ ...options, text: scene.text, voice: scene.voice?.trim() || request.voice, speed: request.speed });
       batch.items.push({ ...scene, ok: true, clip });
     } catch (cause) {
       const error = cause instanceof AIRequestError ? cause : new AIRequestError('provider', '本镜配音失败，未自动重试。');

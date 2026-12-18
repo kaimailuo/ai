@@ -9,7 +9,39 @@ import { adoptSceneSpeech, projectSchema, type Project } from '../shared/project
 import { applyProductionPlan, applyProductionReview, productionInput, productionOutputSnapshot, productionReviewSnapshot, productionReviewStages, productionReviewState } from '../shared/production';
 import { renderAudioPreview } from './audio/preview';
 import { pcmTone } from '../../scripts/helpers/mock-speech';
+import { localSpeechClip } from '../renderer/local-speech';
+import { loadPcmWave } from './audio/wav';
+import { speechClipMatches } from '../shared/speech';
 import { assertSpeechTimeline, audioWindow, decodeAudio } from '../../scripts/helpers/check-speech-audio';
+
+test('本地录音按采样时长采用，同长度文件替换阻止再次导出并保留上次成片', { timeout: 30000 }, async () => {
+  await fixture(async (directory, project) => {
+    const file = path.join(directory, '本地录音.wav');
+    const original = pcmTone(1.101, 660, 48000, 2);
+    await writeFile(file, original);
+    const wave = await loadPcmWave(file);
+    const scene = project.scenes[0];
+    const clip = await localSpeechClip(file, scene.text, 'data:audio/wav;base64,' + wave.buffer.toString('base64'));
+    assert.equal(clip.duration, 1.101);
+    assert.equal(speechClipMatches(clip, scene.text, { voice: '另一个音色', speed: 2 }), true);
+    assert.equal(speechClipMatches(clip, '新文案'), false);
+    const adopted = adoptSceneSpeech(scene, clip);
+    assert.equal(adopted.duration, 34 / 30);
+    const reopened = projectSchema.parse(JSON.parse(JSON.stringify({ ...project, scenes: [adopted] })));
+    assert.equal(reopened.scenes[0].speech?.localWaveHash, clip.localWaveHash);
+    const outputPath = path.join(directory, '录音.mp4');
+    const signal = new AbortController().signal;
+    const render = () => exportVideo({ project: reopened, outputPath, signal, size: { width: 160, height: 284 }, onProgress() {} });
+    await render();
+    const audio = await decodeAudio(await resolveFfmpeg(), outputPath);
+    assert.ok(audioWindow(audio, 0.2, 0.85, 660).amplitude > 0.1);
+    const saved = await readFile(outputPath);
+    assert.deepEqual(await readFile(file), original);
+    await writeFile(file, pcmTone(1.101, 440, 48000, 2));
+    await assert.rejects(render(), /本地配音内容已改变/);
+    assert.deepEqual(await readFile(outputPath), saved);
+  });
+});
 
 async function fixture(action: (directory: string, project: Project) => Promise<void>) {
   const directory = await mkdtemp(path.resolve('artifacts/speech-export-'));

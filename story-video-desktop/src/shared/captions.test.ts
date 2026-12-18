@@ -1,13 +1,30 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { captionTimeLimit, compileProjectCaptions, compileSceneCaptions, confirmSubtitleTimeline, estimateSubtitleTimeline, projectSrt, srtTimestamp, subtitleTimelineSchema, visibleCaptionText, type CaptionScene, type SubtitleCue } from './captions';
+import { splitSubtitleCue, mergeSubtitleCues, captionTimeLimit, compileProjectCaptions, compileSceneCaptions, confirmSubtitleTimeline, estimateSubtitleTimeline, projectSrt, srtTimestamp, subtitleTimelineSchema, visibleCaptionText, type CaptionScene, type SubtitleCue } from './captions';
 import { createProject, projectSchema } from './project';
+import { defaultCaptionStyle } from './caption-style';
 
 function cue(start = 0, end = 1, text = '字幕'): SubtitleCue { return { id: randomUUID(), start, end, text }; }
 function fixture(cues = [cue()]): CaptionScene {
   return { text: '原配音稿', duration: 2, subtitleTimeline: { sourceText: '原配音稿', sourceSpeechId: null, sourceMode: 'global', timing: 'manual', cues } };
 }
+
+test('光标分条保留外边界、组合字符、屏蔽词与其他字幕，合并还原且不填掉原间隙', () => {
+  const source = fixture([cue(0.001, 1.101, '早🌅晨 光'), cue(1.5, 2, '晚霞')]);
+  const timeline = source.subtitleTimeline!;
+  const split = splitSubtitleCue(timeline, 0, 3);
+  assert.deepEqual(split.cues.map(item => item.text), ['早🌅', '晨 光', '晚霞']);
+  const compiled = compileSceneCaptions({ ...source, subtitleTimeline: split });
+  assert.equal(compiled[0].startFrame, 1);
+  assert.equal(compiled[0].endFrame, compiled[1].startFrame);
+  assert.equal(compiled[1].endFrame, 33);
+  assert.deepEqual(mergeSubtitleCues(split, 0), timeline);
+  assert.throws(() => splitSubtitleCue(timeline, 0, 2), /组合字符/);
+  assert.throws(() => splitSubtitleCue(timeline, 0, 3, ['🌅晨']), /屏蔽词/);
+  assert.throws(() => splitSubtitleCue(fixture([cue(0, 1 / 30)]).subtitleTimeline!, 0, 1), /两帧/);
+  assert.throws(() => mergeSubtitleCues(timeline, 0), /间隙/);
+});
 
 test('旧项目兼容，空时间轴明确无字幕，旧整镜保留整镜时长', () => {
   const project = projectSchema.parse(createProject());
@@ -79,6 +96,22 @@ test('估算不丢正文（含空格／换行／Unicode），无空条且只标 
   }
 });
 
+test('估算优先选停顿与词界，保留完整组合字符和屏蔽范围', () => {
+  const parts = (text: string) => estimateSubtitleTimeline({ text, duration: 5 }).cues.map(item => item.text);
+  assert.equal(parts('清早阳光穿过大树，老街的商店一家接着一家地打开了大门。')[0], '清早阳光穿过大树，');
+  assert.ok(parts('Today we are making beautiful photographs').includes('beautiful photographs'));
+  assert.ok(parts('天'.repeat(23) + '👨‍👩‍👧‍👦出发').some(part => part.includes('👨‍👩‍👧‍👦')));
+  const blockedWords = ['秘密', '密。码', '红红'];
+  for (const text of ['晴'.repeat(23) + '秘密。码', '红'.repeat(40)]) {
+    const scene = { text, duration: 5 };
+    const timeline = estimateSubtitleTimeline(scene, 'global', blockedWords);
+    const project = { scenes: [{ ...scene, subtitleTimeline: timeline }], captionStyle: { ...defaultCaptionStyle, blockedWords } };
+    assert.doesNotMatch(projectSrt(project), /[秘密码红]/u);
+    assert.equal(timeline.cues.map(item => item.text).join(''), text);
+  }
+  assert.throws(() => splitSubtitleCue(fixture([cue(0, 1, '秘\u0001密')]).subtitleTimeline!, 0, 1, blockedWords), /屏蔽词/);
+});
+
 test('最多 20 条且极短音频每条至少一帧，无法容纳一帧时报错', () => {
   const scene = { text: '句。'.repeat(30), duration: 1, speech: { id: randomUUID(), text: '句。'.repeat(30), duration: 0.07 } };
   const timeline = estimateSubtitleTimeline(scene, 'scenes');
@@ -103,4 +136,17 @@ test('SRT 毫秒时间戳、连续编号、空行和标签转义', () => {
   assert.equal(srt, '1\n00:00:00,033 --> 00:00:01,000\n&lt;b&gt;A&amp;B&lt;/b&gt;\n第二行\n');
   assert.equal(srtTimestamp(108000), '01:00:00,000');
   assert.equal(srtTimestamp(107999), '00:59:59,967');
+});
+
+test('字幕屏蔽词只遮盖显示与导出文本，不修改正文和配音依据', () => {
+  const project = {
+    scenes: [{ text: '这是秘密消息', duration: 1, subtitleTimeline: undefined }],
+    captionStyle: { font: 'PingFang SC' as const, scale: 1, color: '#ffffff', outlineColor: '#111827', position: 'bottom' as const, safePercent: 8, blockedWords: ['秘密'] },
+  };
+  assert.deepEqual(compileProjectCaptions(project), [{ text: '这是**消息', startFrame: 0, endFrame: 30 }]);
+  assert.equal(project.scenes[0].text, '这是秘密消息');
+  assert.equal(projectSrt(project).includes('这是**消息'), true);
+  project.scenes[0].text = '甲乙丙😀😀😀';
+  project.captionStyle.blockedWords = ['乙丙', '甲乙', '😀😀'];
+  assert.equal(compileProjectCaptions(project)[0].text, '******');
 });

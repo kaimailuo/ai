@@ -7,6 +7,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { createProject, type Project } from '../shared/project';
+import { prepareBatchPair } from '../shared/batch-text';
+import { defaultAudioEdit } from '../shared/audio-edit';
 import { assertMediaReport, checkProjectMedia, decodeLocalAudio } from './media-check';
 import { exportVideo, resolveFfmpeg } from './exporter';
 import { pcmTone } from '../../scripts/helpers/mock-speech';
@@ -26,6 +28,26 @@ async function fixture(action: (directory: string, project: Project) => Promise<
 function speech(project: Project, file: string, duration = 1.101) {
   project.scenes[0].speech = { id: randomUUID(), path: file, text: project.scenes[0].text.trim(), duration, voice: 'local', speed: 1, model: 'mock', createdAt: new Date().toISOString() };
 }
+
+test('多集文案采用前完整解码同名录音，拒绝损坏音频，换集不沿用旧裁切', async () => {
+  await fixture(async (directory, project) => {
+    project.script = '上一集'; project.narrationMode = 'scenes';
+    project.narrationPath = path.join(directory, '上一集.wav');
+    project.audioEdit = { ...defaultAudioEdit, narrationVolume: 0.7, narration: { start: 3, end: 7, fadeIn: 0.2, fadeOut: 0.3 } };
+    const original = structuredClone(project);
+    const candidate = path.join(directory, '新集.wav');
+    await writeFile(candidate, '损坏的音频');
+    await assert.rejects(prepareBatchPair(project, '新集', candidate, checkProjectMedia), /音频损坏/);
+    assert.deepEqual(project, original);
+    await writeFile(candidate, pcmTone(1.1));
+    const changes = await prepareBatchPair(project, '新集', candidate, checkProjectMedia);
+    assert.deepEqual(changes, { script: '新集', narrationMode: 'global', narrationPath: candidate,
+      audioEdit: { ...project.audioEdit, narration: { start: 0, end: null, fadeIn: 0.2, fadeOut: 0.3 } } });
+    assert.deepEqual(project, original);
+    const same = await prepareBatchPair({ ...project, narrationPath: candidate }, '修订', candidate, checkProjectMedia);
+    assert.ok(!('audioEdit' in same));
+  });
+});
 
 test('有效图片／全片音频只读检查，重复路径可用，无引用音轨不要求存在', async () => {
   await fixture(async (directory, project) => {

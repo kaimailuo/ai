@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RecoveryStore } from './recovery-store';
@@ -34,7 +34,22 @@ test('正常重开后显式恢复短文候选，跨调用身份匹配，任务�
 test('正文／类别／要求／服务配置改变拒绝，不用同标题或工作区替代输入身份', () => fixture(async (_directory, store) => {
   const input = request(); const saved = await save(store, input, rewrite);
   for (const changed of [{ ...input, script: '改变正文。' }, { ...input, category: 'knowledge' as const }, { ...input, instructions: '改变要求' }, { ...input, kind: 'storyboard' as const }]) await assert.rejects(store.prepareTextCandidate(saved.id, saved.artifact.id, changed, settings), /不匹配/);
+  for (const changed of [{ ...settings, protocol: 'anthropic' as const }, { ...settings, thinkingStrategy: 'off' as const }]) {
+    await assert.rejects(store.prepareTextCandidate(saved.id, saved.artifact.id, input, changed), /不匹配/);
+  }
+  assert.deepEqual(await store.prepareTextCandidate(saved.id, saved.artifact.id, input, { ...settings, protocol: 'openai', thinkingStrategy: 'model_default' }), rewrite);
   for (const changed of [{ ...settings, baseUrl: 'http://127.0.0.1:2/v1' }, { ...settings, model: 'other' }, { ...settings, timeoutSeconds: 61 }]) await assert.rejects(store.prepareTextCandidate(saved.id, saved.artifact.id, input, changed), /不匹配/);
+}));
+
+test('旧任务沿用已登记字段恢复，关闭思考时不把旧调用当成同一结果', () => fixture(async (_directory, store) => {
+  const input = request(); const saved = await save(store, input, rewrite);
+  const file = path.join(store.directory, 'tasks', saved.id + '.json');
+  const record = JSON.parse(await readFile(file, 'utf8'));
+  record.parameters.adapter = 'openai-compatible-v1-20261203';
+  record.parameters.settingsSha256 = createHash('sha256').update(JSON.stringify(settings)).digest('hex');
+  await writeFile(file, JSON.stringify(record));
+  assert.deepEqual(await store.prepareTextCandidate(saved.id, saved.artifact.id, input, settings), rewrite);
+  await assert.rejects(store.prepareTextCandidate(saved.id, saved.artifact.id, input, { ...settings, thinkingStrategy: 'off' }), /不匹配/);
 }));
 
 test('预览后文件被改写／删除，采用前再次核验拒绝，保持任务记录', () => fixture(async (_directory, store) => {

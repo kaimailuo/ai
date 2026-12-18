@@ -49,6 +49,83 @@ test('等待任务优先级持久化、同级FIFO，资源降并发后仍依次�
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test('等待快照可独立更新输出参数，重开使用最新值，旧编辑与已运行任务不能覆盖', async () => {
+  const directory = await mkdtemp(path.resolve('artifacts/queue-output-unit-'));
+  try {
+    const queue = new RenderQueue(directory, async () => assert.fail('保存设置不能执行任务'));
+    const project = createProject(), id = await queue.add(project);
+    const future = new Date(Date.now() + 60000).toISOString();
+    await queue.setSchedule(id, future); await queue.setPriority(id, 2);
+    const before = (await queue.overview()).items[0].output;
+    const next = { resolution: '1080p', aspect: 'landscape', captions: false, reuseCache: true };
+    await queue.setOutput(id, before, next);
+    await assert.rejects(queue.setOutput(id, before, before), /刷新/);
+    await assert.rejects(queue.setOutput(id, next, { ...next, script: '覆盖' }));
+    let ran = false;
+    const reopened = new RenderQueue(directory, async item => {
+      assert.equal(item.project.resolution, '1080p'); assert.equal(item.project.aspect, 'landscape');
+      assert.equal(item.project.captions, false); assert.equal(item.reuseCache, true);
+      await assert.rejects(queue.setOutput(id, next, before), /等待/); ran = true;
+    });
+    const row = (await reopened.overview()).items[0];
+    assert.deepEqual(row.output, next); assert.equal(row.priority, 2); assert.equal(row.scheduledAt, future);
+    assert.equal(project.resolution, '720p'); assert.equal('project' in row, false);
+    await reopened.run(); assert.ok(ran); await assert.rejects(queue.setOutput(id, next, before), /等待/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('队列定时开始持久化，到点前跳过定时项，应用内定时运行只派发到期项', async () => {
+  const directory = await mkdtemp(path.resolve('artifacts/queue-schedule-unit-'));
+  try {
+    const order: string[] = [];
+    const queue = new RenderQueue(directory, async ({ id }) => { order.push(id); });
+    const scheduled = await queue.add(createProject());
+    const manual = await queue.add(createProject());
+    const cancelledSchedule = await queue.add(createProject());
+    const due = await queue.add(createProject());
+    const future = new Date(Date.now() + 60_000).toISOString();
+    await queue.setSchedule(scheduled, future);
+    await queue.setSchedule(cancelledSchedule, future);
+    await queue.setSchedule(cancelledSchedule, null);
+    await queue.setPriority(manual, 2);
+    assert.equal((await queue.overview()).items.find((item) => item.id === scheduled)?.scheduledAt, future);
+    await assert.rejects(queue.setSchedule(scheduled, new Date(Date.now() - 60_000).toISOString()), /当前时间或未来/);
+    await queue.setSchedule(due, new Date().toISOString());
+    const reopened = new RenderQueue(directory, async ({ id }) => { order.push(id); });
+    await reopened.run(undefined, 1, true);
+    assert.deepEqual(order, [due]);
+    assert.deepEqual((await reopened.overview()).items.map((item) => item.state), ['queued', 'queued', 'queued', 'done']);
+    await reopened.run();
+    assert.deepEqual(order, [due, manual, scheduled, cancelledSchedule]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('定时渲染失败后重开，同批剩余到期项等待手动确认，未来计划保留', async () => {
+  const directory = await mkdtemp(path.resolve('artifacts/queue-schedule-stop-'));
+  try {
+    const order: string[] = [];
+    const queue = new RenderQueue(directory, async ({ id }) => {
+      order.push(id);
+      throw new Error('模拟渲染失败');
+    });
+    const first = await queue.add(createProject());
+    const next = await queue.add(createProject());
+    const later = await queue.add(createProject());
+    const future = new Date(Date.now() + 60_000).toISOString();
+    await queue.setSchedule(first, new Date().toISOString());
+    await queue.setSchedule(next, new Date().toISOString());
+    await queue.setSchedule(later, future);
+    await queue.run(undefined, 1, true);
+    const reopened = new RenderQueue(directory, async ({ id }) => { order.push(id); });
+    await reopened.run(undefined, 1, true);
+    assert.deepEqual(order, [first]);
+    const { items } = await reopened.overview();
+    assert.deepEqual(items.map((item) => item.state), ['failed', 'queued', 'queued']);
+    assert.equal(items[1].scheduledAt, null);
+    assert.equal(items[2].scheduledAt, future);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('在途任务不抢占，运行期间等待项提高优先级在下一批生效', { timeout: 10000 }, async () => {
   const directory = await mkdtemp(path.resolve('artifacts/queue-live-priority-'));
   try {
@@ -140,7 +217,10 @@ test('制作队列拒绝未审核快照；真实五审核、阶段任务／输�
     await assert.rejects(queue.add(project, 'production'), /审核/);
     project = applyProductionPlan(project, productionInput(project), crypto.randomUUID(), new Date().toISOString());
     for (const stage of productionReviewStages) project = applyProductionReview(project, stage, await reviewProduction(project, stage, { signal: new AbortController().signal }));
-    const expected = productionOutputSnapshot(project); await queue.add(project, 'production', true); await queue.run();
+    const expected = productionOutputSnapshot(project); const id = await queue.add(project, 'production');
+    const before = (await queue.overview()).items[0].output;
+    await assert.rejects(queue.setOutput(id, before, { ...before, captions: !before.captions }), /重新审核/);
+    await queue.setOutput(id, before, { ...before, reuseCache: true }); await queue.run();
     assert.equal((await queue.overview()).items[0].state, 'done');
     const task = (await store.overview()).tasks[0]; assert.equal(task.state, 'done'); assert.equal(task.exportContext?.mode, 'production'); assert.equal(task.exportContext?.snapshot, expected);
     assert.ok(task.events?.some((event) => event.phase === 'validating')); assert.ok(task.events?.some((event) => event.phase === 'assembling'));

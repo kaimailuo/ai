@@ -4,6 +4,11 @@ export const localASRSchema = z.object({ engine: z.string().min(1).max(4096), mo
 export type LocalASRRequest = z.infer<typeof localASRSchema>;
 export interface RecognizedCue { start: number; end: number; text: string }
 export interface LocalASRResult { cues: RecognizedCue[]; seconds: number; elapsedMs: number; level: 'segments' | 'tokens'; engine: 'whisper.cpp'; audioSha256: string }
+export interface LocalASRFileInspection { engine: 'missing' | 'ready' | 'invalid'; model: 'missing' | 'ready' | 'invalid'; modelBytes?: number }
+export const localASRScanCandidateSchema = z.object({ path: z.string().min(1).max(4096), kind: z.enum(['engine', 'model']), name: z.string().min(1).max(255), bytes: z.number().int().nonnegative().optional() }).strict();
+export const localASRScanResultSchema = z.object({ directory: z.string().min(1).max(4096), candidates: z.array(localASRScanCandidateSchema).max(100), inspectedFiles: z.number().int().nonnegative(), skippedFiles: z.number().int().nonnegative(), warnings: z.array(z.string().max(500)).max(20) }).strict();
+export type LocalASRScanCandidate = z.infer<typeof localASRScanCandidateSchema>;
+export type LocalASRScanResult = z.infer<typeof localASRScanResultSchema>;
 const offsetsSchema = z.object({ from: z.number().int().nonnegative(), to: z.number().int().positive() });
 // 官方完整 JSON 中，特殊 token 或未启用 token 时间戳时可能没有 offsets。
 const tokenSchema = z.object({ text: z.string().max(180), offsets: z.unknown().optional() });

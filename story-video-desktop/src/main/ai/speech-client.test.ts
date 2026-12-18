@@ -84,6 +84,20 @@ test('批量串行与部分成功：普通失败可继续，进度递增', async
   });
 });
 
+test('双人播客按镜 voice 路由，默认 voice 只作回退', async () => {
+  await fixture(async (mock, directory) => {
+    const base = request(['主持人段', '主讲人段']);
+    const routed = speechRequestSchema.parse({ ...base, voice: '', scenes: [
+      { sceneId: 'host', text: '主持人段', voice: 'host-local' },
+      { sceneId: 'guest', text: '主讲人段', voice: 'guest-local' },
+    ] });
+    assert.equal(speechRequestSchema.safeParse({ ...routed, scenes: [routed.scenes[0], { ...routed.scenes[1], voice: ' ' }] }).success, false);
+    const batch = await generateSpeechBatch({ settings: { baseUrl: mock.baseUrl, model: 'mock-speech', timeoutSeconds: 5 }, apiKey, request: routed, directory, signal: new AbortController().signal, onProgress() {} });
+    assert.equal(batch.state, 'done');
+    assert.deepEqual(mock.requests.map((item) => item.body.voice), ['host-local', 'guest-local']);
+  });
+});
+
 test('认证／限流停止后续调用并保留成功，不泄漏服务错误', async () => {
   await fixture(async (mock, directory) => {
     for (const mode of ['auth', 'limit']) {

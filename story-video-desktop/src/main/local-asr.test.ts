@@ -1,15 +1,39 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseWhisperResult, recognizedSrt } from '../shared/local-asr';
 import { createProject } from '../shared/project';
 import { importSubtitleText } from '../shared/subtitle-files';
 import { compileProjectCaptions } from '../shared/captions';
-import { runLocalASR } from './local-asr';
+import { inspectLocalASRFiles, runLocalASR, scanLocalASRDirectory } from './local-asr';
 import { createDemoWave } from './demo';
 
 const fixture = { transcription: [{ text: '你好，世界', offsets: { from: 200, to: 2600 }, tokens: [{ text: '你好', offsets: { from: 200, to: 1000 } }, { text: '世界', offsets: { from: 1100, to: 2600 } }] }] };
+test('本地程序与 GGML 模型重新检查只读文件状态，不启动外部程序', async () => {
+  const directory = await mkdtemp(path.resolve('artifacts/local-asr-inspection-'));
+  try {
+    const engine = path.join(directory, 'whisper-test'); const model = path.join(directory, 'model.bin');
+    await writeFile(engine, '#!/bin/sh\nexit 0\n'); await chmod(engine, 0o700); await writeFile(model, 'test-model');
+    assert.deepEqual(await inspectLocalASRFiles({ engine, model }), { engine: 'ready', model: 'ready', modelBytes: 10 });
+    assert.deepEqual(await inspectLocalASRFiles({ engine: path.join(directory, 'missing'), model: path.join(directory, 'bad.txt') }), { engine: 'invalid', model: 'invalid' });
+    assert.deepEqual(await inspectLocalASRFiles({ engine: '', model: '' }), { engine: 'missing', model: 'missing' });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('本地识别目录扫描只发现可执行程序与有效模型，不跟随链接或启动候选', async () => {
+  const directory = await mkdtemp(path.resolve('artifacts/local-asr-scan-'));
+  try {
+    const nested = path.join(directory, 'models'); await mkdir(nested);
+    const engine = path.join(directory, 'whisper-cli-test'); const model = path.join(nested, 'model.bin'); const bad = path.join(nested, 'bad.bin');
+    await writeFile(engine, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(path.join(directory, 'started'))}, 'bad');\n`); await chmod(engine, 0o700);
+    await writeFile(model, 'valid-model'); await writeFile(bad, '');
+    const result = await scanLocalASRDirectory(directory);
+    assert.deepEqual(result.candidates.map((item) => [item.kind, item.path]).sort((a, b) => a[0].localeCompare(b[0])), [['engine', engine], ['model', model]]);
+    assert.equal(result.candidates.some((item) => item.path === bad), false); assert.equal(result.warnings.length, 1); assert.match(result.warnings[0] ?? '', /1 项/); assert.deepEqual((await readdir(directory)).sort(), ['models', 'whisper-cli-test']);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('whisper.cpp 实际字段结构转换句段／token偏移，明确采用跨镜字幕且不改原稿；缺失／重叠／越界不估算', () => {
   const segments = parseWhisperResult(fixture, 3, 'segments'); const tokens = parseWhisperResult(fixture, 3, 'tokens');
   assert.deepEqual(segments, [{ text: '你好，世界', start: 0.2, end: 2.6 }]); assert.equal(tokens.length, 2);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PreferencesStore, readPreferences } from './preferences';
-import { defaultPreferences, applyPreferences } from '../shared/preferences';
+import { defaultPreferences, applyPreferences, parsePreferences } from '../shared/preferences';
 import { createProject } from '../shared/project';
 
 test('媒体默认值原子保存重开、只影响显式新建、v1 备份迁移及拒绝未知字段／版本', async () => {
@@ -14,6 +14,10 @@ test('媒体默认值原子保存重开、只影响显式新建、v1 备份迁�
     data.media.aspect = 'landscape'; data.media.motion = 'still'; data.media.bgmVolume = 0.2;
     await store.save(data); const loaded = await new PreferencesStore(directory).get(); assert.deepEqual(loaded, data);
     const next = applyPreferences(createProject(), loaded); assert.equal(next.aspect, 'landscape'); assert.equal(next.scenes[0].motion, 'still'); assert.equal(JSON.stringify(existing), original);
+    const legacyRendererValue = { version: 2, media: data.media };
+    const normalizedRendererValue = parsePreferences(legacyRendererValue);
+    assert.equal(normalizedRendererValue.templates.length, 1);
+    assert.equal(normalizedRendererValue.templates[0]?.id, defaultPreferences.templates[0]?.id);
     const backup = path.join(directory, '备份.json'); const { captionStyle, ...previousMedia } = data.media;
     assert.deepEqual(captionStyle, defaultPreferences.media.captionStyle);
     await writeFile(backup, JSON.stringify({ version: 1, media: previousMedia }));

@@ -1,13 +1,69 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { localASRSchema, parseWhisperResult, type LocalASRRequest, type LocalASRResult } from '../shared/local-asr';
+import { localASRScanResultSchema, localASRSchema, parseWhisperResult, type LocalASRFileInspection, type LocalASRRequest, type LocalASRResult, type LocalASRScanResult } from '../shared/local-asr';
 import { assertMedia, AUDIO_EXTENSIONS } from './media-files';
 import { resolveFfmpeg, runFfmpeg } from './exporter';
 import { assertDiskBudget, DISK_RESERVE } from './resources';
 import { loadPcmWave } from './audio/wav';
 import { fileDigest } from './render-cache';
+
+export async function inspectLocalASRFiles(raw: { engine: string; model: string }): Promise<LocalASRFileInspection> {
+  const result: LocalASRFileInspection = {
+    engine: raw.engine ? 'invalid' : 'missing',
+    model: raw.model ? 'invalid' : 'missing',
+  };
+  if (raw.engine && path.isAbsolute(raw.engine)) {
+    try {
+      const file = await stat(raw.engine); await access(raw.engine, constants.X_OK);
+      result.engine = file.isFile() ? 'ready' : 'invalid';
+    } catch { result.engine = 'invalid'; }
+  }
+  if (raw.model && path.isAbsolute(raw.model) && path.extname(raw.model).toLowerCase() === '.bin') {
+    try {
+      const file = await stat(raw.model);
+      result.modelBytes = file.size;
+      result.model = file.isFile() && file.size > 0 && file.size <= 4 * 1024 ** 3 ? 'ready' : 'invalid';
+    } catch { result.model = 'invalid'; }
+  }
+  return result;
+}
+
+/** 只读扫描用户明确选择的目录；不读取模型内容、不跟随符号链接、不启动候选程序。 */
+export async function scanLocalASRDirectory(directory: string): Promise<LocalASRScanResult> {
+  if (!path.isAbsolute(directory)) throw new Error('本地识别目录必须是绝对路径。');
+  const root = await stat(directory);
+  if (!root.isDirectory()) throw new Error('本地识别目录不是普通目录。');
+  const candidates: LocalASRScanResult['candidates'] = [];
+  const warnings: string[] = []; let inspectedFiles = 0; let skippedFiles = 0; let limited = false;
+  const visit = async (current: string, depth: number): Promise<void> => {
+    if (depth > 5 || candidates.length >= 100) return;
+    let entries;
+    try { entries = await readdir(current, { withFileTypes: true }); }
+    catch { skippedFiles += 1; return; }
+    for (const entry of entries) {
+      if (candidates.length >= 100) { limited = true; return; }
+      const full = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) { skippedFiles += 1; continue; }
+      if (entry.isDirectory()) { await visit(full, depth + 1); continue; }
+      if (!entry.isFile()) { skippedFiles += 1; continue; }
+      if (inspectedFiles >= 5000) { limited = true; return; }
+      inspectedFiles += 1;
+      if (path.extname(entry.name).toLowerCase() === '.bin') {
+        try { const file = await stat(full); if (file.size > 0 && file.size <= 4 * 1024 ** 3) candidates.push({ path: full, kind: 'model', name: entry.name, bytes: file.size }); else skippedFiles += 1; }
+        catch { skippedFiles += 1; }
+        continue;
+      }
+      try { await access(full, constants.X_OK); candidates.push({ path: full, kind: 'engine', name: entry.name }); }
+      catch { /* 普通不可执行文件不是 whisper-cli 候选。 */ }
+    }
+  };
+  await visit(directory, 0);
+  if (limited) warnings.push('目录扫描达到候选或文件上限，未继续读取其余内容。');
+  if (skippedFiles) warnings.push(`有 ${skippedFiles} 项无法读取、不是普通文件或被符号链接跳过。`);
+  return localASRScanResultSchema.parse({ directory, candidates, inspectedFiles, skippedFiles, warnings });
+}
 
 /** 不下载、不寻找云端后备；调用方须核对程序由用户原生选择并明确确认。 */
 export async function runLocalASR(raw: LocalASRRequest, parent: string, signal: AbortSignal): Promise<LocalASRResult> {

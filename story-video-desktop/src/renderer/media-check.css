@@ -8,3 +8,8 @@
 .long-text-workspace { margin-top: 16px; border-top: 1px solid #303542; padding-top: 12px; }
 .text-part { margin: 8px 0; padding: 8px; border: 1px solid #303542; border-radius: 7px; }
 .text-part pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; }
+.batch-text-list { display: grid; gap: 7px; margin: 12px 0; max-height: 190px; overflow: auto; }
+.batch-text-list button { display: flex; justify-content: space-between; gap: 12px; width: 100%; color: #aeb9cb; background: #11151d; border: 1px solid #303747; border-radius: 7px; padding: 9px 10px; text-align: left; }
+.batch-text-list button.selected { border-color: #9f83cf; background: #a388d00b; color: #dfd2f4; }
+.batch-text-list button span { color: #7d8ba1; font-size: 10px; white-space: nowrap; }
+.batch-text-preview { max-height: 220px; overflow: auto; padding: 10px; border: 1px solid #303747; border-radius: 7px; background: #11151d; }

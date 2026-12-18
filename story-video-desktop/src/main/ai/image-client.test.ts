@@ -31,6 +31,16 @@ test('图片参数：数量、尺寸、空提示词、重复镜头与完整 endp
     assert.equal(imageRequestSchema.safeParse(value).success, false);
   }
   assert.equal(aiSettingsSchema.safeParse({ baseUrl: 'https://example.com/v1/images/generations', model: 'm', timeoutSeconds: 5 }).success, false);
+  const imageSettings = aiSettingsSchema.parse({ baseUrl: 'https://example.com/v1', model: 'm', timeoutSeconds: 5, imagePlatform: 'runninghub', imageDefaultSize: '1536x1024' });
+  assert.equal(imageSettings.imagePlatform, 'runninghub');
+  assert.equal(imageSettings.imageDefaultSize, '1536x1024');
+});
+
+test('未接入图片平台只保存本机选择，不发送请求', async () => {
+  await fixture(async (mock, directory) => {
+    await assert.rejects(generateImage({ settings: { baseUrl: mock.baseUrl, model: 'mock-images', timeoutSeconds: 5, imagePlatform: 'modao' }, apiKey, prompt: 'p', size: '1024x1024', directory, signal: new AbortController().signal }), (error: unknown) => error instanceof AIRequestError && error.code === 'config');
+    assert.equal(mock.requests.length, 0);
+  });
 });
 
 test('Base64 生图：请求参数、PNG 落盘与缩略图，不保存 Key、不留临时文件', async () => {

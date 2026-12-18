@@ -22,6 +22,21 @@ test('LRC 时间戳与偏移量化、跨镜拆分和空白间隙保留，越界�
   assert.equal(JSON.stringify(project), original);
 });
 
+test('按有效歌词行分镜，保留前奏间奏与歌词时间，项目回读后可重新分组', () => {
+  const source = createProject(); source.bgmPath = '/本地.wav';
+  const lrc = '[00:01.00]清晨\n[00:02.50]出发\n[00:03.00]\n[00:05.20]海岸\n[00:06.30]远方\n[00:08.00]归来';
+  const grouped = buildMusicVideo(source, lrc, 10, 3, 2);
+  assert.deepEqual(grouped.scenes.map(scene => scene.text), ['清晨 出发', '海岸 远方', '归来']);
+  assert.deepEqual(grouped.scenes.map(scene => Math.round(scene.duration * 30)), [156, 84, 60]);
+  assert.deepEqual(compileProjectCaptions(grouped).map(row => [row.startFrame, row.endFrame]), [[30, 75], [75, 90], [156, 189], [189, 240], [240, 300]]);
+  const reopened = projectSchema.parse(JSON.parse(JSON.stringify(grouped)));
+  assert.deepEqual(reopened.musicVideoPlan, { lrc, duration: 10, shot: 3, groupSize: 2 });
+  assert.equal(buildMusicVideo(reopened, reopened.musicVideoPlan.lrc, 10, 3, 1).scenes.length, 5);
+  assert.throws(() => buildMusicVideo(source, lrc, 8.2, 3, 2), /第 3 镜/);
+  assert.throws(() => buildMusicVideo(source, '[00:00]' + '字'.repeat(180) + '\n[00:03]尾', 6, 3, 2), /180/);
+  assert.equal(source.musicVideoPlan, undefined);
+});
+
 test('9秒真实音乐MV成片完整解码及LRC/SRT时间一致，音轨与原素材保留', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(path.resolve('artifacts/music-mv-unit-'));
   try {

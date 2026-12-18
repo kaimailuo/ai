@@ -1,15 +1,17 @@
 import { useContext, useEffect, useRef, useState } from 'react';
+import { correctScript, type ScriptCorrections } from '../shared/ai';
+import ScriptCorrectionsEditor from './ScriptCorrectionsEditor';
 import type { AIResult, AISettingsView, GeneratedScene, TextRecoveryRequest } from '../shared/ai';
 import type { RecoveryTask } from '../shared/recovery';
 import { sceneReplacementWarning, type Project } from '../shared/project';
 import { PreparedTask } from '../shared/task-control';
 import { planText, type TextWork } from '../shared/text-plan';
 import LongTextWorkspace from './LongTextWorkspace';
-import { productionInstructions } from '../shared/production';
+import { needsScriptCheck, productionInstructions, productionPlanState } from '../shared/production';
 import { TaskCancellationContext } from './TaskCancellationContext';
 import { useProductionGenerator } from './ProductionGenerationContext';
 
-type ContentResult = Exclude<AIResult, { kind: 'test' }>;
+type ContentResult = Exclude<AIResult, { kind: 'test' | 'manuscript' }>;
 interface Draft {
   sourceScript: string;
   category: Project['category'];
@@ -24,7 +26,8 @@ interface Props {
   onOpenSettings(): void;
   onBusyChange(busy: boolean): void;
   onBeforeTask(): Promise<string>;
-  onRewrite(original: string, rewritten: string, instructions: string, model: string): void;
+  onRewrite(original: string, rewritten: string, instructions: string, model: string, source?: 'review'): void;
+  onKeepScript(): void;
   onStoryboard(scenes: GeneratedScene[]): void;
   onWork(work: TextWork | undefined): void;
   onCheckpoint(work: TextWork): Promise<string>;
@@ -84,12 +87,12 @@ export default function AIWorkspace(props: Props) {
     const release = cancellation?.track(() => task.cancel((taskId) => window.desktop!.cancelAI(taskId)));
     setRunning(kind); props.onBusyChange(true); setError(''); setDraft(null); setMessage('正在保存草稿并准备请求，可随时取消……');
     try {
-      const outcome = await task.run(props.onBeforeTask, (workspaceId) => window.desktop!.runAI({ id, kind, workspaceId, script: snapshot.sourceScript, category: snapshot.category, instructions }));
+      const outcome = await task.run(props.onBeforeTask, (workspaceId) => window.desktop!.runAI({ id, kind, workspaceId, script: snapshot.sourceScript, category: snapshot.category, instructions }, settings.activeProfileRevision));
       if (!outcome) { setMessage('AI 请求已取消，尚未发送模型请求。'); return; }
       if (!outcome.ok) {
         setMessage(outcome.error.code === 'cancelled' ? outcome.error.message : '');
         if (outcome.error.code !== 'cancelled') setError(outcome.error.message);
-      } else if (outcome.result.kind !== 'test') {
+      } else if (outcome.result.kind !== 'test' && outcome.result.kind !== 'manuscript') {
         setDraft({ ...snapshot, result: outcome.result });
         const tokens = outcome.result.usage?.totalTokens;
         setMessage(`已生成候选，尚未修改项目。${tokens === undefined ? '服务未报告 Token 用量。' : `服务报告用量：${tokens} Token（非价格）。`}`);
@@ -126,7 +129,7 @@ export default function AIWorkspace(props: Props) {
     finally { recovering.current = false; props.onBusyChange(false); }
   }
 
-  async function adopt() {
+  async function adopt(edits?: ScriptCorrections) {
     if (!draft || stale) return;
     if (draft.result.kind === 'storyboard' && !window.confirm(sceneReplacementWarning(props.project.scenes))) return;
     let result = draft.result;
@@ -140,7 +143,13 @@ export default function AIWorkspace(props: Props) {
       } catch (failure) { setDraft(null); setError(failure instanceof Error ? failure.message : '采用前核验失败，未修改项目。'); return; }
       finally { recovering.current = false; props.onBusyChange(false); }
     }
-    if (result.kind === 'rewrite') {
+    if (result.kind === 'review') {
+      if (!edits) return;
+      const corrected = correctScript(draft.sourceScript, result.report, edits);
+      if (!corrected.count) return;
+      props.onRewrite(draft.sourceScript, corrected.result, draft.instructions, result.model, 'review');
+      setMessage('已保存修订及原文。请重新核对制作计划与分镜。');
+    } else if (result.kind === 'rewrite') {
       props.onRewrite(draft.sourceScript, result.text, draft.instructions, result.model);
       setMessage('已采用改写，原文保存在改写记录中。现有分镜保持不变，需要时请重新生成分镜。');
     } else if (result.kind === 'storyboard') {
@@ -153,11 +162,20 @@ export default function AIWorkspace(props: Props) {
   return <section className="panel ai-workspace" aria-label="AI 文案与分镜">
     <div className="panel-heading"><h2>AI 文案与分镜</h2><button className="text-button" disabled={props.disabled} onClick={props.onOpenSettings}>模型设置</button></div>
     <div className="ai-workspace-content">
+      {needsScriptCheck(props.project) && productionPlanState(props.project) === 'planned' && <section className="ai-candidate" aria-label="文案预审">
+        <h3>文案预审</h3>
+        <p className="field-help">核对人名、数字、错别字和广告用语。可直接确认原稿，或点击下方「AI 审核文案」后逐条采用修订。</p>
+        <pre className="batch-text-preview">{props.project.script}</pre>
+        <button className="button small" disabled={props.disabled} onClick={() => {
+          props.onKeepScript(); if (draft?.result.kind === 'review') setDraft(null);
+          setMessage('已核对并保留当前文案。');
+        }}>已核对，保留当前文案</button>
+      </section>}
       <p className="ai-provider">{configured ? `${settings!.settings.model} · ${settings!.settings.baseUrl}` : '尚未配置可用文本模型。可以先完成本地编辑，稍后在模型设置中填写。'}</p>
       <label>补充要求<textarea aria-label="AI 补充要求" maxLength={2000} rows={2} disabled={props.disabled} placeholder="例如：保持原意，语气自然，适合一分钟讲解。" value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
       {props.project.production && <p className="field-help">采用新分镜时使用制作设置的默认运镜「{props.project.production.setup.motion === 'zoom' ? '缓慢推进' : '静态画面'}」，覆盖候选中的模型运镜建议；不修改现有分镜。</p>}
       <div className="ai-actions"><button className="button" disabled={props.disabled || !configured || !props.project.script.trim()} onClick={() => void run('review')}>AI 审核文案</button><button className="button" disabled={props.disabled || !configured || !props.project.script.trim()} onClick={() => void run('rewrite')}>AI 改写文案</button><button className="button" disabled={props.disabled || !configured || !props.project.script.trim()} onClick={() => void run('storyboard')}>AI 生成分镜</button>{running && <button className="button" onClick={cancel}>取消 AI 请求</button>}</div>
-      <p className="field-help">审核只显示原文引用和建议，不修改正文或制作审核。最多展示 30 条；需核实的事实由你另行查证。审核支持当前完整文案的一次调用，可能因供应商上下文或输出限制失败。</p>
+      <p className="field-help">审核先显示引用和建议，可逐条勾选、编辑并预览全文。明确采用后才会修改正文。最多展示 30 条；需核实的事实由你另行查证。审核支持当前完整文案的一次调用，可能因供应商上下文或输出限制失败。</p>
       <p className="field-help">上方短文操作仅发送 1 次请求；超过本地预算请使用下方分段处理。可能计费，结果只作候选，确认采用后才修改正文／分镜。图片与配音独立生成。</p>
       <LongTextWorkspace project={props.project} settings={settings} instructions={instructions} disabled={props.disabled} onBusyChange={props.onBusyChange} onWork={props.onWork} onCheckpoint={props.onCheckpoint} onRewrite={props.onRewrite} onStoryboard={props.onStoryboard} />
       <details><summary>恢复历史文本候选</summary>
@@ -166,16 +184,17 @@ export default function AIWorkspace(props: Props) {
         {historyTasks.map((task) => <article key={task.id} aria-label={`历史文本 ${task.kind} ${task.id}`}><p className="field-help">{({ rewrite: '文案改写', storyboard: 'AI 分镜', review: '文案审核' } as Record<string, string>)[task.kind]} · {new Date(task.createdAt).toLocaleString()} · {task.id}</p>
           {task.artifacts.filter((artifact) => artifact.kind === 'text').map((artifact) => <button key={artifact.id} className="button small" disabled={props.disabled || !props.project.script.trim() || !task.parameters} onClick={() => void restoreCandidate(task, artifact.id)}>核对并预览历史{task.kind === 'rewrite' ? '改写' : task.kind === 'storyboard' ? '分镜' : '审核'}</button>)}
           {!task.parameters && <p className="field-help">旧任务未登记参数指纹，保留原文件供人工查看。</p>}
+          {task.parameters?.adapter === 'openai-compatible-v1-20261203' && <p className="field-help">旧任务未记录协议，请人工核对原服务和模型。当前关闭思考时无法复用旧任务。</p>}
         </article>)}
       </details>
       {error && <div className="ai-error" role="alert">{error}</div>}
       {message && <p className="ai-status" role="status">{message}</p>}
       {draft && <section className="ai-candidate" aria-label="AI 候选结果"><h3>{draft.result.kind === 'review' ? '文案审核建议' : draft.result.kind === 'rewrite' ? '文案改写候选' : `分镜候选 · ${draft.result.scenes.length} 镜`}</h3>
-        {draft.result.kind === 'review' ? <><p>{draft.result.report.summary}</p><ol>{draft.result.report.issues.map((issue, index) => <li key={index}><blockquote>{issue.quote}</blockquote><p>{({ clarity: '表达', continuity: '衔接', style: '风格', verify_fact: '需人工核实' })[issue.category]}：{issue.reason}</p><p>建议：{issue.suggestion}</p></li>)}</ol><p>请回到正文手动修改；需要时可从历史文本任务核对并预览建议，不会自动批准制作审核。</p></> : draft.result.kind === 'rewrite' ? <div className="rewrite-comparison"><div><h4>原文</h4><pre>{draft.sourceScript}</pre></div><div><h4>改写结果</h4><pre>{draft.result.text}</pre></div></div> : <ol className="generated-scenes">{draft.result.scenes.map((scene, index) => <li key={index}><strong>{scene.text}</strong><p>画面：{scene.description}</p><p>提示词：{scene.prompt}</p><small>{scene.duration}s · {scene.motion === 'zoom' ? '缓慢推进' : '静态'}</small></li>)}</ol>}
+        {draft.result.kind === 'review' ? <ScriptCorrectionsEditor report={draft.result.report} script={draft.sourceScript} disabled={props.disabled || Boolean(stale)} onApply={edits => void adopt(edits)} /> : draft.result.kind === 'rewrite' ? <div className="rewrite-comparison"><div><h4>原文</h4><pre>{draft.sourceScript}</pre></div><div><h4>改写结果</h4><pre>{draft.result.text}</pre></div></div> : <ol className="generated-scenes">{draft.result.scenes.map((scene, index) => <li key={index}><strong>{scene.text}</strong><p>画面：{scene.description}</p><p>提示词：{scene.prompt}</p><small>{scene.duration}s · {scene.motion === 'zoom' ? '缓慢推进' : '静态'}</small></li>)}</ol>}
         {stale && <p className="ai-error">文案、视频类别或补充要求已改变，此候选不能采用，请重新生成或恢复原要求。</p>}
         <div className="ai-actions">{draft.result.kind !== 'review' && <button className="button primary" disabled={props.disabled || Boolean(stale)} onClick={() => void adopt()}>采用{draft.result.kind === 'rewrite' ? '改写' : '分镜'}</button>}<button className="button" disabled={props.disabled} onClick={() => { setDraft(null); setMessage('候选已丢弃，项目未修改。'); }}>丢弃候选</button></div>
       </section>}
-      {history.length > 0 && <details className="rewrite-history"><summary>已采用改写记录（{history.length}，最多保留最近 100 条）</summary>{[...history].reverse().map((item) => <article key={item.id}><h4>{new Date(item.createdAt).toLocaleString()} · {item.model}</h4><details><summary>原文与结果</summary><h4>原文</h4><pre>{item.original}</pre><h4>采用结果</h4><pre>{item.rewritten}</pre></details></article>)}</details>}
+      {history.length > 0 && <details className="rewrite-history"><summary>已采用改写记录（{history.length}，最多保留最近 100 条）</summary>{[...history].reverse().map((item) => <article key={item.id}><h4>{item.source === 'review' && '审核修订 · '}{new Date(item.createdAt).toLocaleString()} · {item.model}</h4><details><summary>原文与结果</summary><h4>原文</h4><pre>{item.original}</pre><h4>采用结果</h4><pre>{item.rewritten}</pre></details></article>)}</details>}
     </div>
   </section>;
 }

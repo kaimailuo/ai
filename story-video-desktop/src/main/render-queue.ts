@@ -3,13 +3,22 @@ import { mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { projectSchema, type Project } from '../shared/project';
-import { queueAdmissionSchema, renderQueueItemSchema, type QueueAdmission, type RenderQueueOverview } from '../shared/render-queue';
+import { queueAdmissionSchema, queueOutputSchema, renderQueueItemSchema, type QueueAdmission, type RenderQueueOverview } from '../shared/render-queue';
 import { atomicJson } from './recovery-store';
 import { exportModeSchema, productionExportProblems, type ExportMode } from '../shared/production';
 
 const storedItem = renderQueueItemSchema.extend({ project: projectSchema });
 const stateSchema = z.object({ version: z.literal(1), items: z.array(storedItem).max(20) }).strict();
 type StoredItem = z.infer<typeof storedItem>;
+
+function outputOf(item: StoredItem) {
+  const { resolution, aspect, captions } = item.project;
+  return { resolution, aspect, captions, reuseCache: item.reuseCache };
+}
+
+export function isScheduledRenderDue(item: Pick<StoredItem, 'state' | 'scheduledAt'>, now = Date.now()): boolean {
+  return item.state === 'queued' && item.scheduledAt !== null && Date.parse(item.scheduledAt) <= now;
+}
 interface QueueRenderResult { cache: { reused: number; saved: number; unavailable: number } }
 export type QueueRender = (item: { id: string; project: Project; mode?: ExportMode; reuseCache?: boolean; signal: AbortSignal; progress(percent: number): void }) => Promise<void | QueueRenderResult>;
 
@@ -51,7 +60,7 @@ export class RenderQueue {
   }
   private publish(overview: RenderQueueOverview) { try { this.notify(overview); } catch { /* UI 已关闭不改变磁盘任务状态。 */ } }
   private view(items: StoredItem[]): RenderQueueOverview {
-    return { items: items.map((item) => renderQueueItemSchema.strip().parse(item)), running: this.executing, concurrency: this.concurrency, lock: this.lockState };
+    return { items: items.map(item => ({ ...renderQueueItemSchema.strip().parse(item), output: outputOf(item) })), running: this.executing, concurrency: this.concurrency, lock: this.lockState };
   }
   private async inspectLock(): Promise<RenderQueueOverview['lock']> {
     try {
@@ -70,7 +79,7 @@ export class RenderQueue {
     return this.transact(async (state) => {
       if (state.items.length >= 20) throw new Error('队列最多保留 20 项，请先移除已结束记录；不会自动删除成片。');
       const now = new Date().toISOString(); const id = randomUUID();
-      state.items.push({ id, title: project.title, project, mode, reuseCache, priority: 1, state: 'queued', createdAt: now, updatedAt: now, percent: 0, message: '已保存独立快照，等待明确开始。' });
+      state.items.push({ id, title: project.title, project, mode, reuseCache, priority: 1, scheduledAt: null, state: 'queued', createdAt: now, updatedAt: now, percent: 0, message: '已保存独立快照，等待明确开始。' });
       await this.save(state); return id;
     });
   }
@@ -90,6 +99,38 @@ export class RenderQueue {
       const item = state.items.find((entry) => entry.id === id);
       if (!item || item.state !== 'queued') throw new Error('只能调整等待任务的优先级。');
       item.priority = priority; item.updatedAt = new Date().toISOString(); await this.save(state);
+    });
+  }
+  async setOutput(id: string, previous: unknown, next: unknown) {
+    z.string().uuid().parse(id);
+    const expected = queueOutputSchema.parse(previous), output = queueOutputSchema.parse(next);
+    await this.transact(async state => {
+      const item = state.items.find(row => row.id === id);
+      if (!item || item.state !== 'queued') throw new Error('只能修改等待中的任务。');
+      const current = outputOf(item);
+      const keys = ['resolution', 'aspect', 'captions', 'reuseCache'] as const;
+      if (keys.some(key => current[key] !== expected[key])) throw new Error('队列参数已经改变，请刷新后重新设置。');
+      if (item.mode === 'production' && keys.some(key => key !== 'reuseCache' && current[key] !== output[key])) {
+        throw new Error('制作快照仅可修改缓存选项。请在项目中调整输出并重新审核。');
+      }
+      const { reuseCache, ...changes } = output;
+      item.project = projectSchema.parse({ ...item.project, ...changes });
+      if (Buffer.byteLength(JSON.stringify(item.project)) > 2 * 1024 ** 2) throw new Error('更新后快照超过 2 MiB。');
+      item.reuseCache = reuseCache; item.updatedAt = new Date().toISOString();
+      item.message = '已更新此等待任务的输出参数。';
+      await this.save(state);
+    });
+  }
+  async setSchedule(id: string, rawScheduledAt: string | null) {
+    z.string().uuid().parse(id);
+    const scheduledAt = rawScheduledAt === null ? null : z.string().datetime().parse(rawScheduledAt);
+    await this.transact(async (state) => {
+      const item = state.items.find((entry) => entry.id === id);
+      if (!item || item.state !== 'queued') throw new Error('只能调整等待任务的定时开始。');
+      if (scheduledAt && Date.parse(scheduledAt) < Date.now() - 1000) throw new Error('定时开始必须是当前时间或未来时间。');
+      item.scheduledAt = scheduledAt;
+      item.message = scheduledAt ? `已设置定时开始：${new Date(scheduledAt).toLocaleString('zh-CN')}` : '已取消定时开始，等待明确开始。';
+      item.updatedAt = new Date().toISOString(); await this.save(state);
     });
   }
   async forget(id: string) {
@@ -121,7 +162,7 @@ export class RenderQueue {
       await rm(path.join(this.directory, 'runner.lock')); this.lockState = 'free';
     });
   }
-  async run(signal?: AbortSignal, rawConcurrency: 1 | 2 = 1): Promise<void> {
+  async run(signal?: AbortSignal, rawConcurrency: 1 | 2 = 1, dueOnly = false): Promise<void> {
     if (this.executing) throw new Error('队列已在执行。');
     const maximum = z.union([z.literal(1), z.literal(2)]).parse(rawConcurrency);
     signal?.throwIfAborted(); const abort = () => { void this.stop(); }; signal?.addEventListener('abort', abort);
@@ -135,7 +176,10 @@ export class RenderQueue {
       await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: new Date().toISOString() })); this.lockState = 'alive';
       while (!this.stopped && !signal?.aborted) {
         const batch = await this.transact(async (state) => {
-          const waiting = state.items.filter((entry) => entry.state === 'queued').sort((a, b) => b.priority - a.priority);
+          const now = Date.now();
+          const waiting = state.items
+            .filter((entry) => dueOnly ? isScheduledRenderDue(entry, now) : entry.state === 'queued')
+            .sort((a, b) => b.priority - a.priority);
           if (!waiting.length) return [];
           const rawAdmission = maximum === 2 ? await this.capacity(waiting.slice(0, 2).map((entry) => entry.project)) : 1;
           const admission = queueAdmissionSchema.parse(typeof rawAdmission === 'number' ? { maximum, effective: rawAdmission, checkedAt: new Date().toISOString(), reasons: [maximum === 1 ? 'selected-serial' : 'unreported'] } : { ...rawAdmission, maximum });
@@ -176,7 +220,19 @@ export class RenderQueue {
   private finish(id: string, status: 'done' | 'failed' | 'cancelled', percent: number, message: string, cache?: QueueRenderResult['cache']) {
     return this.transact(async (state) => {
       const item = state.items.find((entry) => entry.id === id)!;
-      Object.assign(item, { state: status, percent, message, ...(cache ? { cache } : {}), updatedAt: new Date().toISOString() }); await this.save(state);
+      const now = Date.now();
+      const updatedAt = new Date(now).toISOString();
+      Object.assign(item, { state: status, percent, message, ...(cache ? { cache } : {}), updatedAt });
+      if (status !== 'done') {
+        // 同批到期项恢复为手动等待，避免下一次轮询绕过停止操作。
+        for (const pending of state.items) {
+          if (!isScheduledRenderDue(pending, now)) continue;
+          pending.scheduledAt = null;
+          pending.updatedAt = updatedAt;
+          pending.message = '上次渲染已停止，请重新设置定时或手动开始。';
+        }
+      }
+      await this.save(state);
     });
   }
   async completed(id: string): Promise<boolean> { return (await this.overview()).items.some((item) => item.id === id && item.state === 'done'); }

@@ -15,7 +15,7 @@ export class TextRunControl {
 export async function runTextWork(options: {
   work: TextWork; indices: number[]; control: TextRunControl;
   checkpoint(work: TextWork): Promise<string>; onWork(work: TextWork): void;
-  request(request: Exclude<AIRequest, { kind: 'review' }>): Promise<AIOutcome>;
+  request(request: Exclude<AIRequest, { kind: 'review' | 'manuscript' }>): Promise<AIOutcome>;
 }): Promise<TextWork> {
   let work = textWorkSchema.parse(structuredClone(options.work));
   const indices = options.indices;

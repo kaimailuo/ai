@@ -16,6 +16,7 @@ export const renderQueueItemSchema = z.object({
   mode: z.enum(['manual', 'production']).default('manual'),
   reuseCache: z.boolean().default(false),
   priority: z.number().int().min(0).max(2).default(1),
+  scheduledAt: z.string().datetime().nullable().default(null),
   cache: z.object({ reused: z.number().int().nonnegative(), saved: z.number().int().nonnegative(), unavailable: z.number().int().nonnegative() }).optional(),
   admission: queueAdmissionSchema.optional(),
   state: z.enum(['queued', 'running', 'done', 'cancelled', 'failed', 'interrupted']),
@@ -24,4 +25,10 @@ export const renderQueueItemSchema = z.object({
   message: z.string().max(1000),
 }).strict();
 export type RenderQueueItem = z.infer<typeof renderQueueItemSchema>;
-export interface RenderQueueOverview { items: RenderQueueItem[]; running: boolean; concurrency: 1 | 2; lock: 'free' | 'alive' | 'abandoned' | 'unknown' }
+export const queueOutputSchema = z.object({
+  resolution: z.enum(['720p', '1080p']), aspect: z.enum(['portrait', 'landscape']),
+  captions: z.boolean(), reuseCache: z.boolean(),
+}).strict();
+export type QueueOutput = z.infer<typeof queueOutputSchema>;
+export type QueueSummary = RenderQueueItem & { output: QueueOutput };
+export interface RenderQueueOverview { items: QueueSummary[]; running: boolean; concurrency: 1 | 2; lock: 'free' | 'alive' | 'abandoned' | 'unknown' }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { generatedSceneSchema } from './ai';
+import { categorySchema } from './categories';
 
 export interface SourceUnit { id: number; start: number; end: number; text: string }
 /** UTF-16 偏移，与 textarea 一致；不切开代理对，不丢空白或标点。 */
@@ -48,7 +49,7 @@ export const partResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('storyboard'), scenes: z.array(generatedSceneSchema).min(1).max(100), model: z.string().max(200), coverage: coverageSchema }),
 ]);
 export const textWorkSchema = z.object({
-  sourceScript: z.string().min(1).max(30000), category: z.enum(['story', 'novel', 'knowledge']),
+  sourceScript: z.string().min(1).max(30000), category: categorySchema,
   instructions: z.string().max(2000), kind: z.enum(['rewrite', 'storyboard']),
   parts: z.array(z.object({ start: z.number().int().nonnegative(), end: z.number().int().positive(), text: z.string().min(1).max(1200), result: partResultSchema.optional(), error: z.string().max(1000).optional() })).min(1).max(100),
 }).superRefine((work, context) => {

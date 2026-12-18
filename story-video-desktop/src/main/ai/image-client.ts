@@ -57,6 +57,8 @@ export async function generateImage(options: {
   visualContext?: ImageRequest['scenes'][number]['visualContext'];
 }): Promise<ImageCandidate> {
   const settings = aiSettingsSchema.parse(options.settings);
+  if ((settings.imagePlatform ?? 'openai_compatible') !== 'openai_compatible') throw new AIRequestError('config', '当前图片平台尚未接入请求协议，请选择“全能绘图 · OpenAI 兼容（已接入）”；不会发送后续生图请求。');
+  if ((settings.protocol ?? 'openai') !== 'openai') throw new AIRequestError('config', '图片生成当前仅支持 OpenAI 兼容协议，请在图片模型设置中选择兼容地址。');
   if (!options.apiKey || /\s/u.test(options.apiKey)) throw new AIRequestError('config', '图片 Key 格式无效，请重新配置。');
   const controller = new AbortController();
   let timedOut = false;

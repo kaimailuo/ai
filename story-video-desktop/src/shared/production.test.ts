@@ -20,9 +20,21 @@ test('旧项目无制作字段仍能解析，默认项目不伪造已有计划',
   assert.equal(projectSchema.parse(createProject()).production, undefined);
   assert.equal(productionPlanState(createProject()), 'unplanned');
   assert.equal(productionInput(createProject()).narrationMode, 'scenes');
+  assert.equal(productionInput(createProject()).setup.executionMode, 'semi_auto');
   assert.equal(productionInput({ ...createProject(), narrationPath: '/本地配音.wav' }).narrationMode, 'global');
   assert.equal(productionInput({ ...createProject(), narrationPath: '/本地配音.wav', narrationMode: 'scenes' }).narrationMode, 'scenes');
   assert.equal(productionInput({ ...createProject(), narrationMode: 'global' }).narrationMode, 'global');
+});
+
+test('源应用执行模式可落成本地计划；直接分句不调用文本模型且从分镜开始', () => {
+  const input = productionInput(fixture());
+  input.setup = { ...input.setup, executionMode: 'direct', textMode: 'rewrite' };
+  assert.deepEqual(planProduction(input).map((row) => row.requests), [0, 0, null, null, 0, 0]);
+  assert.match(planProduction(input)[1].detail, /本地规则分句/);
+  const project = applyProductionPlan(fixture(), input, randomUUID(), '2026-11-16T00:00:00.000Z');
+  assert.equal(project.production?.activeStep, 'storyboard');
+  assert.equal(project.production?.plan.input.setup.executionMode, 'direct');
+  assert.equal(productionPlanState(project), 'planned');
 });
 
 test('本地计划按分段计算已知上限，未知镜数不得按零次或现有占位镜计算', () => {

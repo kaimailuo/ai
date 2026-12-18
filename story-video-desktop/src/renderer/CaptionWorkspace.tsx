@@ -1,12 +1,27 @@
 import { useState } from 'react';
-import { captionTimeLimit, compileSceneCaptions, confirmSubtitleTimeline, estimateSubtitleTimeline, MAX_SCENE_CAPTIONS, type SubtitleCue, type SubtitleTimeline } from '../shared/captions';
+import { splitSubtitleCue, mergeSubtitleCues, visibleCaptionText, captionTimeLimit, compileSceneCaptions, confirmSubtitleTimeline, estimateSubtitleTimeline, MAX_SCENE_CAPTIONS, type SubtitleCue, type SubtitleTimeline } from '../shared/captions';
 import type { Project, Scene } from '../shared/project';
+import { layoutCaption } from '../shared/caption-style';
 
-export default function CaptionWorkspace({ scene, mode, disabled, onChange }: {
-  scene: Scene; mode: Project['narrationMode']; disabled: boolean;
+function CaptionFit({ text, project }: { text: string; project: Project }) {
+  const short = project.resolution === '1080p' ? 1080 : 720;
+  const long = project.resolution === '1080p' ? 1920 : 1280;
+  const portrait = project.aspect === 'portrait';
+  const visible = visibleCaptionText(text);
+  if (!visible) return null;
+  try {
+    const { lines } = layoutCaption(visible, portrait ? short : long, portrait ? long : short, project.captionStyle);
+    if (lines.length <= visible.split('\n').length) return null;
+    return <p className="field-help">按当前画布将自动折为 {lines.length} 行，可在停顿处分条。</p>;
+  } catch { return <p className="ai-error" role="alert">这条字幕超出安全区，请拆分或减小字号。</p>; }
+}
+
+export default function CaptionWorkspace({ scene, project, disabled, onChange }: {
+  scene: Scene; project: Project; disabled: boolean;
   onChange: (timeline: SubtitleTimeline | undefined) => void;
 }) {
   const [notice, setNotice] = useState('');
+  const mode = project.narrationMode;
   const timeline = scene.subtitleTimeline;
   let problem = '';
   try { compileSceneCaptions(scene, mode); } catch (error) { problem = error instanceof Error ? error.message : '时间轴无效'; }
@@ -24,13 +39,27 @@ export default function CaptionWorkspace({ scene, mode, disabled, onChange }: {
       <fieldset disabled={disabled}>
         <div className="ai-actions"><button className="button small" onClick={() => action(() => {
           if (timeline && !window.confirm('重新估算将替换当前字幕草稿，是否继续？')) return;
-          onChange(estimateSubtitleTimeline(scene, mode)); setNotice('已生成初始时间估算，请试听后手动核对。');
+          onChange(estimateSubtitleTimeline(scene, mode, project.captionStyle?.blockedWords)); setNotice('已按标点和词界分条，时间按字数估算，请试听后手动核对。');
         })}>{timeline ? '重新估算字幕' : '估算并启用时间轴'}</button>
           {timeline && <button className="text-button" onClick={() => { if (window.confirm('恢复为整镜显示配音稿，将删除当前多条字幕草稿，是否继续？')) { onChange(undefined); setNotice('已恢复整镜字幕。'); } }}>恢复整镜字幕</button>}</div>
+        {!timeline && <CaptionFit text={scene.text} project={project} />}
         {timeline && <>
           <p className="field-help">当前标记：{timeline.timing === 'estimated' ? '初始时间估算' : '手动编辑（不代表语音已对齐）'}。无效草稿仍可保存；烧录 MP4 和 SRT 导出会阻止无效时间轴。删除全部条目表示本镜无字幕。</p>
           <div className="caption-cues">{timeline.cues.map((cue, index) => <div className="caption-cue" key={cue.id}>
             <label>字幕 {index + 1}<textarea aria-label={`第 ${index + 1} 条字幕文字`} maxLength={180} value={cue.text} onChange={(event) => changeCue(cue.id, { text: event.target.value })} /></label>
+            <CaptionFit text={cue.text} project={project} />
+            <div className="ai-actions">
+              <button className="text-button" disabled={timeline.cues.length >= MAX_SCENE_CAPTIONS} onClick={(event) => {
+                const cursor = event.currentTarget.closest('.caption-cue')?.querySelector('textarea')?.selectionStart ?? 0;
+                action(() => {
+                  onChange(splitSubtitleCue(timeline, index, cursor, project.captionStyle?.blockedWords));
+                  setNotice('已按字数估算分界帧，请核对实际停顿。');
+                });
+              }}>按光标分条</button>
+              <button className="text-button" disabled={index + 1 >= timeline.cues.length} onClick={() => action(() => {
+                onChange(mergeSubtitleCues(timeline, index)); setNotice('已合并相邻字幕，请核对排版。');
+              })}>合并下一条</button>
+            </div>
             <div className="form-row">{(['start', 'end'] as const).map((field) => <label key={field}>{field === 'start' ? '开始' : '结束'}（秒）<input aria-label={`第 ${index + 1} 条字幕${field === 'start' ? '开始' : '结束'}`} type="number" min={0} max={60} step="any" value={cue[field]} onChange={(event) => { const value = event.target.valueAsNumber; if (Number.isFinite(value)) changeCue(cue.id, { [field]: Math.max(0, Math.min(60, value)) }); }} /></label>)}</div>
             <button className="text-button" aria-label={`删除第 ${index + 1} 条字幕`} onClick={() => { onChange({ ...timeline, timing: 'manual', cues: timeline.cues.filter((item) => item.id !== cue.id) }); setNotice(''); }}>删除此条</button>
           </div>)}</div>

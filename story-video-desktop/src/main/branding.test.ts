@@ -63,3 +63,30 @@ test('真实 MP4 水印顶部红字／底部变化及关闭；缓存随水印失
     project.watermark.enabled = false; const none = await render(); assert.equal(none.top + none.bottom, 0); assert.deepEqual(none.events, ['saved']);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test('封面图片区位置与缩放写入渲染结果并兼容旧默认值', async () => {
+  const directory = await mkdtemp(path.resolve('artifacts/branding-image-layer-unit-'));
+  try {
+    const image = path.join(directory, '彩色背景.png');
+    await sharp({ create: { width: 120, height: 80, channels: 3, background: '#e34b4b' } }).png().toFile(image);
+    const project = createProject(); project.scenes[0].imagePath = image;
+    const centered = await renderCover(project, 0);
+    project.cover = { ...defaultCover(project), imageX: 26, imageY: 72, imageScale: 0.65 };
+    const transformed = await renderCover(project, 0);
+    assert.notDeepEqual(transformed, centered);
+    const enlarged = { ...defaultCover(project), titleEnabled: false, imageX: 90, imageY: 10, imageScale: 1.5, background: '#112233' };
+    for (const aspect of ['portrait', 'landscape'] as const) {
+      const result = await renderCover({ ...project, aspect, cover: enlarged }, 0);
+      const { data, info } = await sharp(result).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      assert.deepEqual([info.width, info.height], aspect === 'portrait' ? [720, 1280] : [1280, 720]);
+      const pixel = (x: number, y: number) => data.subarray((info.width * y + x) * 3, (info.width * y + x) * 3 + 3).toString('hex');
+      assert.equal(pixel(0, 0), '112233');
+      assert.equal(pixel(info.width - 1, 0), 'e34b4b');
+      assert.equal(pixel(info.width - 1, info.height - 1), '112233');
+    }
+    const parsed = projectSchema.parse(JSON.parse(JSON.stringify(project)));
+    assert.equal(parsed.cover?.imageX, 26); assert.equal(parsed.cover?.imageY, 72); assert.equal(parsed.cover?.imageScale, 0.65);
+    const old = projectSchema.parse(JSON.parse(JSON.stringify({ ...project, cover: { ...project.cover, imageX: undefined, imageY: undefined, imageScale: undefined } })));
+    assert.equal(old.cover?.imageX, 50); assert.equal(old.cover?.imageY, 50); assert.equal(old.cover?.imageScale, 1);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

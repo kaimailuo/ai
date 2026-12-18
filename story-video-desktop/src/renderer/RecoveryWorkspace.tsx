@@ -6,8 +6,9 @@ import VideoPlayer from './VideoPlayer';
 import { exportRecoveryMessage } from '../shared/recovery';
 import type { ResourceSummary } from '../shared/resources';
 import type { ImageRequest } from '../shared/images';
+import type { LocalDiagnosticSnapshot } from '../shared/local-diagnostics';
 
-const names: Record<RecoveryTask['kind'], string> = { test: '连接测试', rewrite: '文案改写', review: '文案审核', storyboard: 'AI 分镜', image: '生图', speech: '配音', mp4: 'MP4 导出', srt: 'SRT 导出', ass: 'ASS 导出' };
+const names: Record<RecoveryTask['kind'], string> = { test: '连接测试', manuscript: '稿件对话', rewrite: '文案改写', review: '文案审核', storyboard: 'AI 分镜', image: '生图', speech: '配音', mp4: 'MP4 导出', srt: 'SRT 导出', ass: 'ASS 导出' };
 const states: Record<RecoveryTask['state'], string> = { running: '执行中／状态待确认', done: '已完成', partial: '部分完成', cancelled: '已取消', failed: '失败', interrupted: '异常中断' };
 const phases: Record<RecoveryTask['phase'], string> = { requesting: '提交请求', downloading: '下载图片', validating: '检查内容', rendering: '渲染分镜', assembling: '合成音轨与视频', writing: '写入文件', finished: '结束', interrupted: '识别异常中断' };
 const eventNames = { started: '任务建立', phase: '阶段变更', item: '处理结果', finished: '任务结束', interrupted: '启动恢复' };
@@ -21,9 +22,51 @@ export default function RecoveryWorkspace({ overview, status, error, disabled, o
   const [selected, setSelected] = useState<string | null>(null);
   const [checks, setChecks] = useState<Record<string, string>>({});
   const [checking, setChecking] = useState(false);
+  const [taskChecks, setTaskChecks] = useState<Record<string, string>>({});
+  const [taskQuery, setTaskQuery] = useState('');
+  const [taskState, setTaskState] = useState<'all' | RecoveryTask['state']>('all');
   const [diagnosticStatus, setDiagnosticStatus] = useState('');
   const [playing, setPlaying] = useState<string | null>(null);
   const [resources, setResources] = useState<ResourceSummary | null>(null);
+  const [diagnostics, setDiagnostics] = useState<LocalDiagnosticSnapshot | null>(null);
+  async function checkTaskArtifacts(task: RecoveryTask) {
+    if (checking || disabled) return;
+    setChecking(true); setTaskChecks((old) => ({ ...old, [task.id]: '' }));
+    try {
+      if (!task.artifacts.length) { setTaskChecks((old) => ({ ...old, [task.id]: '本任务没有登记产物，不能据此续跑。' })); return; }
+      let valid = 0; let invalid = 0;
+      for (const artifact of task.artifacts) {
+        const result = await window.desktop!.checkArtifact(task.id, artifact.id);
+        if (result.valid) valid += 1; else invalid += 1;
+        setChecks((old) => ({ ...old, [artifact.id]: result.message }));
+      }
+      setTaskChecks((old) => ({ ...old, [task.id]: invalid ? `已核验 ${task.artifacts.length} 个产物：${valid} 个可读，${invalid} 个缺失、改变或格式无效；不会自动续跑。` : `已核验 ${valid} 个产物：文件、SHA-256 和已支持格式检查通过；不会自动续跑。` }));
+    } catch { setTaskChecks((old) => ({ ...old, [task.id]: '批量核验中断；已保留原记录，未复用或重发。' })); }
+    finally { setChecking(false); }
+  }
+  const normalizedTaskQuery = taskQuery.trim().toLocaleLowerCase();
+  const visibleTasks = overview.tasks.filter((task) => {
+    if (taskState !== 'all' && task.state !== taskState) return false;
+    if (!normalizedTaskQuery) return true;
+    return `${names[task.kind]} ${states[task.state]} ${phases[task.phase]} ${task.id} ${task.workspaceId ?? ''}`.toLocaleLowerCase().includes(normalizedTaskQuery);
+  });
+  async function runLocalDiagnostics() {
+    if (checking || disabled || !window.desktop?.getDiagnosticChecks) return;
+    setChecking(true); setDiagnosticStatus('');
+    try { setDiagnostics(await window.desktop.getDiagnosticChecks()); setDiagnosticStatus('本地诊断完成；未探测凭据、服务端、账户或 sidecar。'); }
+    catch { setDiagnosticStatus('本地诊断失败；原记录和项目文件保持。'); }
+    finally { setChecking(false); }
+  }
+  async function cleanupDismissedDrafts() {
+    if (checking || disabled || !window.desktop?.cleanupDismissedDrafts) return;
+    setChecking(true); setDiagnosticStatus('');
+    try {
+      const result = await window.desktop.cleanupDismissedDrafts();
+      setDiagnosticStatus(`已清理 ${result.removedDrafts} 个已放弃自动草稿索引；任务记录、项目、素材、成片和产物文件保持。`);
+      setDiagnostics(await window.desktop.getDiagnosticChecks()); await onRefresh();
+    } catch { setDiagnosticStatus('清理失败；原记录和磁盘产物保持。'); }
+    finally { setChecking(false); }
+  }
   return <section className="panel ai-workspace recovery-workspace" aria-label="自动保存与恢复">
     <div className="panel-heading"><h2>自动保存与恢复</h2><div className="ai-actions"><button className="text-button" disabled={disabled || checking || !window.desktop?.exportDiagnostics} onClick={() => {
       setChecking(true); setDiagnosticStatus('');
@@ -38,17 +81,28 @@ export default function RecoveryWorkspace({ overview, status, error, disabled, o
         void window.desktop?.resourceSummary().then(setResources).catch(() => setDiagnosticStatus('资源信息读取失败。')).finally(() => setChecking(false));
       }}>检查本机资源</button>
       {resources && <p role="status" aria-label="本机资源">应用数据磁盘可用 {resources.freeDiskMiB} MiB；系统空闲内存 {resources.freeMemoryMiB} MiB；主进程内存 {resources.processMemoryMiB} MiB；可用逻辑处理器 {resources.cpuCount}。导出会另行检查目标磁盘，数值为检查时快照。</p>}
+      <div className="ai-actions"><button className="button small" disabled={disabled || checking || !window.desktop?.getDiagnosticChecks} onClick={() => void runLocalDiagnostics()}>运行本地诊断</button>{diagnostics?.cleanup.dismissedDrafts ? <button className="text-button" disabled={disabled || checking || !window.desktop?.cleanupDismissedDrafts} onClick={() => { if (window.confirm(`清理 ${diagnostics.cleanup.dismissedDrafts} 个已放弃自动草稿索引？不会删除任务记录、项目、素材、成片或产物文件。`)) void cleanupDismissedDrafts(); }}>清理已放弃草稿索引</button> : null}</div>
+      {diagnostics && <div className="ai-candidate" aria-label="本地诊断结果"><strong>本地诊断结果</strong>{diagnostics.checks.map((check) => <p className="field-help" key={check.id}>{check.status === 'pass' ? '通过' : check.status === 'warn' ? '警告' : '未探测'} · {check.detail}</p>)}<p className="field-help">可清理已放弃自动草稿索引 {diagnostics.cleanup.dismissedDrafts} 个；保留任务记录 {diagnostics.cleanup.taskRecordsKept} 个及所有磁盘产物。</p></div>}
       {error && <p className="ai-error" role="alert">{error}</p>}
       {overview.warnings.map((warning) => <p className="ai-error" role="alert" key={warning}>{warning}</p>)}
       {overview.drafts.length > 0 && <div className="recovery-drafts"><h3>发现可恢复草稿</h3>{overview.drafts.map((draft) => <article className="ai-candidate" key={draft.id} aria-label={`草稿 ${draft.title}`}>
         <strong>{draft.title}</strong><p className="field-help">{new Date(draft.updatedAt).toLocaleString()} · {draft.sceneCount} 镜 · 版本 {draft.revision}</p>
         {selected === draft.id && <div><p className="field-help">原手动文件：{draft.sourceFilePath ?? '尚未保存为项目文件'}</p><pre>{draft.excerpt || '无全文文案；恢复后可查看分镜及字幕。'}</pre></div>}
-        <div className="ai-actions"><button className="button small" disabled={disabled} onClick={() => setSelected(selected === draft.id ? null : draft.id)}>查看草稿摘要</button><button className="button small" disabled={disabled} onClick={() => void onRestore(draft)}>恢复此草稿</button><button className="text-button" disabled={disabled} onClick={() => { if (window.confirm('放弃此自动草稿？不会删除手动项目或素材文件。')) void onDiscard(draft); }}>放弃此草稿</button></div>
+        {draft.repair && <p className="ai-error">{draft.repair.count} 个会话损坏。恢复为新草稿时只跳过这些会话，保留原文件和其他对话。</p>}
+        <div className="ai-actions">
+          <button className="button small" disabled={disabled} onClick={() => setSelected(selected === draft.id ? null : draft.id)}>查看草稿摘要</button>
+          <button className="button small" disabled={disabled} onClick={() => {
+            if (!draft.repair || window.confirm('跳过损坏的对话并恢复为新草稿？原文件和一份损坏副本将保留。')) void onRestore(draft);
+          }}>{draft.repair ? '恢复为新草稿' : '恢复此草稿'}</button>
+          {!draft.repair && <button className="text-button" disabled={disabled} onClick={() => { if (window.confirm('放弃此自动草稿？不会删除手动项目或素材文件。')) void onDiscard(draft); }}>放弃此草稿</button>}
+        </div>
       </article>)}</div>}
-      <details className="recovery-tasks"><summary>任务记录（最近 {overview.tasks.length} 条）</summary>
+      <details className="recovery-tasks"><summary>任务记录（显示 {visibleTasks.length}/{overview.tasks.length} 条）</summary>
         <p className="field-help">中断仅表示本地状态，不能据此判断服务端是否计费。已完成文件按大小和 SHA-256 核验；图片／WAV 额外检查格式，MP4 不完整解码。图片／有原稿元数据的配音可预览、选择目标并确认关联；旧配音不能安全关联。文本结果为 JSON。不会自动回填或重发。</p>
-        {overview.tasks.map((task) => <article className="ai-candidate" key={task.id} aria-label={`任务 ${task.kind}`}>
-          <h3>{names[task.kind]} · {states[task.state]}</h3><p className="field-help">{new Date(task.createdAt).toLocaleString()} · 成功 {task.succeeded}，失败 {task.failed}，未登记／未处理 {task.total - task.processed}<br />工作区：{task.workspaceId ?? '未关联项目（如连接测试）'}<br />任务：{task.id}</p>
+        <div className="form-row"><label>搜索任务<input aria-label="搜索任务记录" type="search" maxLength={200} value={taskQuery} onChange={(event) => setTaskQuery(event.target.value)} placeholder="名称、状态、任务或工作区 ID" /></label><label>任务状态<select aria-label="任务状态筛选" value={taskState} onChange={(event) => setTaskState(event.target.value as typeof taskState)}><option value="all">全部状态</option>{(Object.keys(states) as RecoveryTask['state'][]).map((state) => <option key={state} value={state}>{states[state]}</option>)}</select></label></div>
+        {visibleTasks.length === 0 && <p className="field-help">没有匹配的任务记录；原记录保持不变。</p>}
+        {visibleTasks.map((task) => <article className="ai-candidate" key={task.id} aria-label={`任务 ${task.kind}`}>
+          <h3>{names[task.kind]} · {states[task.state]}</h3><p className="field-help">{new Date(task.createdAt).toLocaleString()} · 成功 {task.succeeded}，失败 {task.failed}，未登记／未处理 {task.total - task.processed}<br />工作区：{task.workspaceId ?? '未关联项目（如连接测试）'}<br />任务：{task.id}</p><button className="button small" disabled={disabled || checking || !window.desktop?.checkArtifact} onClick={() => void checkTaskArtifacts(task)}>核验本任务产物</button>{taskChecks[task.id] && <p className="ai-status" role="status">{taskChecks[task.id]}</p>}
           {task.requestId && <p className="field-help">调用确认：{task.requestId}</p>}
           {task.parameters && <p className="field-help">已登记生成参数指纹；不是账号身份、供应商去重或费用保证。短文改写／分镜／审核可到「AI 文案与分镜」的「恢复历史文本候选」核对并预览，再明确采用。</p>}
           {task.usage && <p className="field-help">已记录用量：{task.usage.promptTokens !== undefined && `输入 ${task.usage.promptTokens} Token；`}{task.usage.completionTokens !== undefined && `输出 ${task.usage.completionTokens} Token；`}{task.usage.totalTokens !== undefined && `合计 ${task.usage.totalTokens} Token；`}{task.usage.generatedImages !== undefined && `本地成功图片 ${task.usage.generatedImages} 张；`}{task.usage.speechSeconds !== undefined && `本地成功音频 ${task.usage.speechSeconds.toFixed(3)} 秒；`}费用未知。Token 来自服务响应；本地成功数不包括服务端可能已计费的失败或取消。</p>}
